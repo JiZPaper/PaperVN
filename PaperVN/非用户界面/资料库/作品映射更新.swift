@@ -61,7 +61,7 @@ nonisolated enum 作品映射存储 {
     }
 }
 
-/// 服务器上的映射更新清单（`https://papervn.jizpaper.com/workmap/manifest.json`，由 `deploy/vps/deploy-workmap.sh` 发布）。
+/// 服务器上的映射更新清单（`https://papervn.jizpaper.com/workmap/manifest.json`，由 `PaperVN服务/deploy/vps/deploy-workmap.sh` 发布）。
 nonisolated struct 作品映射清单: Codable, Equatable, Sendable {
     /// 映射文件的结构版本。只接受这个版本的 App 认识的结构，结构改了的新映射留给新版 App。
     let format: Int
@@ -87,9 +87,11 @@ nonisolated final class 作品映射更新: NSObject, URLSessionDownloadDelegate
         // 调试用：-WorkMapManifestURL <地址> 改用本机的测试清单，并且每次启动都检查
         if let value = UserDefaults.standard.string(forKey: "WorkMapManifestURL"), let url = URL(string: value) { return url }
         #endif
-        return URL(string: "https://papervn.jizpaper.com/workmap/manifest.json")!
+        // v2：2026-11-17 起的映射（Annict 并在正篇话里的特别篇单独成为作品）。/workmap/ 留给旧版 App，特别篇仍并在正篇里
+        return URL(string: "https://papervn.jizpaper.com/workmap/v2/manifest.json")!
     }
-    private static let 检查间隔: TimeInterval = 6 * 60 * 60
+    /// 后台审核的对应直接写在映射里，所以检查得比较勤：清单只有几百字节，映射内容变了才下载。
+    private static let 检查间隔: TimeInterval = 15 * 60
 
     private enum 设置键 {
         static let 上次检查 = "workMapUpdate.lastCheck"
@@ -156,15 +158,16 @@ nonisolated final class 作品映射更新: NSObject, URLSessionDownloadDelegate
 
     // MARK: 检查
 
-    /// 检查服务器上的清单，有新版本时开始（或接着）下载。`忽略间隔` 只用于测试与诊断。
-    func 检查更新(忽略间隔: Bool = false) async {
+    /// 检查服务器上的清单，有新版本时开始（或接着）下载。`忽略间隔` 只用于测试与诊断；`间隔` 是这次的最短检查间隔
+    /// （同步开始时用较短的间隔，后台刚审核的对应能尽快用上）。
+    func 检查更新(忽略间隔: Bool = false, 间隔: TimeInterval? = nil) async {
         let defaults = UserDefaults.standard
         var 忽略间隔 = 忽略间隔
         #if DEBUG
         if defaults.string(forKey: "WorkMapManifestURL") != nil { 忽略间隔 = true }
         #endif
         if !忽略间隔, let last = defaults.object(forKey: 设置键.上次检查) as? Date,
-           Date().timeIntervalSince(last) < Self.检查间隔 {
+           Date().timeIntervalSince(last) < (间隔 ?? Self.检查间隔) {
             return
         }
         defaults.set(Date(), forKey: 设置键.上次检查)

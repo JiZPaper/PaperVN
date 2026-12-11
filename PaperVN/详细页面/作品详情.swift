@@ -2,62 +2,6 @@ import Combine
 import SwiftUI
 @preconcurrency import Translation
 
-/// 从资料库或相关作品打开动画、漫画、轻小说详情页时传的参数。
-nonisolated struct 作品详情目标: Hashable {
-    let kind: MyAnimeList列表项.种类
-    /// 没有 MAL ID 时为 0，用 AniList 或 Bangumi 的 ID 打开。
-    let malID: Int
-    let 标题: String
-    let 封面: String?
-    var aniListID: Int? = nil
-    var bangumiID: Int? = nil
-    /// 列表里已经有的各语言标题：进入详情页时直接按标题语言设置显示，不先闪一下英文或罗马字标题。
-    var 多语言标题: [用户多语言标题]? = nil
-    /// 资料库里的编号和按 ID 推出的不同时（和别的作品共用 MAL 条目、用 AniList 打开的作品）。
-    var 资料库键: String? = nil
-    /// 打开前已经知道的作品类型（漫画还是轻小说）。详情还没载入时加入资料库要靠它，否则轻小说会被当成漫画。
-    var 类型: 作品类型? = nil
-
-    /// 作品在资料库里的编号，和同步时的编号规则一致（有 MAL ID 用 MAL，否则用 AniList、Bangumi）。
-    var 作品键: String {
-        if let 资料库键 { return 资料库键 }
-        let 分组 = kind == .anime ? "anime" : "manga"
-        if malID > 0 { return "mal-\(分组):\(malID)" }
-        if let aniListID { return "aniList-\(分组):\(aniListID)" }
-        return "bangumi-\(分组):\(bangumiID ?? 0)"
-    }
-
-    var 平台ID: [资料库平台: String] {
-        if malID > 0 { return [.myAnimeList: String(malID)] }
-        if let aniListID { return [.aniList: String(aniListID)] }
-        return bangumiID.map { [.bangumi: String($0)] } ?? [:]
-    }
-}
-
-extension 本地资料库条目 {
-    /// 打开详情页用的参数：有 MAL ID 用 MAL，否则用 AniList、Bangumi 的 ID（编号本身也带着平台 ID）。
-    /// 和别的作品共用一个 MAL 条目的作品（MAL 把几部记成一个分集条目）不按 MAL 打开：MAL 的标题、集数属于合在一起的条目。
-    func 详情目标(标题: String) -> 作品详情目标? {
-        let kind: MyAnimeList列表项.种类 = 类型 == .anime ? .anime : .manga
-        let sharesMAL = 平台ID[.myAnimeList]?.contains("#") == true
-            || (malID.flatMap { 作品映射.MAL拆分($0, 类型: 类型) } != nil)
-        if let malID, !sharesMAL { return 作品详情目标(kind: kind, malID: malID, 标题: 标题, 封面: 封面地址) }
-        func 编号(_ platform: 资料库平台) -> Int? {
-            if let value = 平台ID[platform] ?? 作品映射.平台ID(id, 平台: platform, 类型: 类型), let id = Int(value) { return id }
-            guard id.hasPrefix("\(platform.rawValue)-"), let value = id.split(separator: ":").last else { return nil }
-            return Int(value)
-        }
-        let aniList = 编号(.aniList), bangumi = 编号(.bangumi)
-        guard aniList != nil || bangumi != nil else {
-            return malID.map { 作品详情目标(kind: kind, malID: $0, 标题: 标题, 封面: 封面地址) }
-        }
-        return 作品详情目标(
-            kind: kind, malID: 0, 标题: 标题, 封面: 封面地址, aniListID: aniList, bangumiID: bangumi,
-            资料库键: sharesMAL ? id : nil
-        )
-    }
-}
-
 /// 动画、漫画与轻小说的详情页。外观和视觉小说详情的沉浸外观走同一套机制：
 /// 封面铺满页面顶部并逐层模糊渐隐，信息卡片叠在封面下半部分，文字颜色按封面取样决定；
 /// 下拉封面可以展开查看完整封面。数据由 `作品详情服务` 整合 MyAnimeList、AniList 与 Bangumi。
@@ -70,22 +14,23 @@ struct 作品详情: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    @AppStorage("preferredTitleLang") private var preferredTitleLang: 标题语言 = .original
-    @AppStorage("fallbackTitleLang") private var fallbackTitleLang: 标题语言 = .original
-    @AppStorage("subTitleLang") private var subTitleLang: 副标题语言 = .none
-    @AppStorage("allowUnofficialTitles") private var allowUnofficialTitles = false
-    @AppStorage("staffNameLang") private var staffNameLang: 制作人员语言 = .romaji
+    @AppStorage(App设置键.preferredTitleLang) private var preferredTitleLang: 标题语言 = .original
+    @AppStorage(App设置键.fallbackTitleLang) private var fallbackTitleLang: 标题语言 = .original
+    @AppStorage(App设置键.subTitleLang) private var subTitleLang: 副标题语言 = .none
+    @AppStorage(App设置键.allowUnofficialTitles) private var allowUnofficialTitles = false
+    @AppStorage(App设置键.staffNameLang) private var staffNameLang: 制作人员语言 = .romaji
     @AppStorage(沉浸详情外观.设置键)
     private var 已存沉浸详情外观: 沉浸详情外观 = .clear
     private var 外观: 沉浸详情外观 { 已存沉浸详情外观.平台生效值 }
 
     @State private var detail: 作品详细信息?
-    @State private var 评分文字宽度: CGFloat = 0
     @State private var 信息区宽度: CGFloat = 0
     @State private var errorMessage: String?
     @State private var isLoading = false
     @State private var comments: [视觉小说评论] = []
+    @State private var commentsError: String?
     /// 主题曲在 Apple Music 里的匹配结果，还在匹配时为 nil。
     @State private var 主题曲匹配: [Int: AppleMusic匹配结果]?
     /// 读取到新的人工匹配时加一，让已经打开的页面重新列出主题曲并重新匹配。
@@ -102,8 +47,8 @@ struct 作品详情: View {
     @State private var showsDescriptionSheet = false
     @State private var isDescriptionTruncated = false
     // 简介的显示规则与视觉小说详情相同：未看完时可模糊、设备端翻译、截断时才打开完整简介
-    @AppStorage("blurDescription") private var blurDescription = false
-    @AppStorage("descriptionTranslationLanguage")
+    @AppStorage(App设置键.blurDescription) private var blurDescription = false
+    @AppStorage(App设置键.descriptionTranslationLanguage)
     private var targetLanguage: 简介翻译语言 = .simplifiedChinese
     @StateObject private var blurRevealConfirmation = 模糊解除确认器()
     @State private var revealDescription = false
@@ -111,22 +56,31 @@ struct 作品详情: View {
     @State private var showTranslatedDescription = false
     @State private var isTranslatingDescription = false
     @State private var descriptionTranslationConfiguration: TranslationSession.Configuration?
-    /// “简介”“评分”设置改变时刷新页面。
-    @State private var 设置版本 = 0
+    @State private var descriptionPresentationOpacity = 1.0
+    @State private var descriptionPresentationGeneration = 0
+    /// “评分”“封面来源”设置改变时刷新页面（过滤掉其他无关 UserDefaults 写入）。
+    @State private var 设置签名 = ""
     @State private var isSaving = false
     @State private var actionError: String?
     /// 加入资料库后，同一系列里还没加入的作品。
     @State private var 系列补全结果: 系列补全.结果?
-    @State private var moreCommentsPullDistance: CGFloat = 0
-    @State private var moreCommentsPullIsArmed = false
-    @State private var moreCommentsPullFeedbackIssued = false
-    @State private var moreCommentsPullFeedback = 0
+    @State private var moreCommentsPull = 详情评论上拉进度()
 
     // 沉浸外观，与视觉小说详情相同
-    @State private var heroGestureIsActive = false
-    @State private var heroIsExpanded = false
+    /// 封面手势与展开状态只给文字取样逻辑用，不参与界面绘制。
+    /// 放进不被观察的引用里：写成 @State 时，手势开始和越过展开阈值的那一帧会让整页 body 重算，正好卡在触感反馈上。
+    @State private var heroInteraction = 沉浸封面交互记录()
+    private var heroGestureIsActive: Bool {
+        get { heroInteraction.手势进行中 }
+        nonmutating set { heroInteraction.手势进行中 = newValue }
+    }
+    private var heroIsExpanded: Bool {
+        get { heroInteraction.已展开 }
+        nonmutating set { heroInteraction.已展开 = newValue }
+    }
     @State private var viewportSize: CGSize = .zero
     @State private var divisionFrame: CGRect?
+    @State private var 侧边栏 = 沉浸详情侧栏边距()
     @State private var textSamples: [String: 沉浸玻璃文字取样结果] = [:]
     @State private var textSampleURL: URL?
     @State private var textSampleGeometry: 沉浸封面文字取样几何?
@@ -136,15 +90,31 @@ struct 作品详情: View {
     @State private var loadedHeroImageURL: URL?
     @State private var loadedHeroImageSize: CGSize?
     @State private var outgoingHeroImage: Image?
+    @State private var outgoingHeroImageURL: URL?
+    @State private var heroImageRevision = 0
     @State private var heroImageTransitionProgress: CGFloat = 1
     @State private var heroImageTransitionGeneration = 0
 
     /// “相关”里按这部作品推荐的作品（前作、续作等关系在“系列”里）。
     @State private var 相关推荐: [作品搜索结果] = []
-    @AppStorage("contentFilterEnabled") private var contentFilterEnabled = false
+    @AppStorage(App设置键.contentFilterEnabled) private var contentFilterEnabled = false
+
+    init(目标: 作品详情目标) {
+        self.目标 = 目标
+        let cachedDetail = 作品详情服务.shared.已缓存详情(目标: 目标)
+        _detail = State(initialValue: cachedDetail)
+        let type = cachedDetail?.类型 ?? 目标.类型 ?? (目标.kind == .anime ? .anime : .manga)
+        let bgmID = cachedDetail?.bangumiID
+            ?? 目标.bangumiID
+            ?? 作品映射.平台ID(目标.作品键, 平台: .bangumi, 类型: type).flatMap(Int.init)
+        if let bgmID, bgmID > 0,
+           let cachedComments = 视觉小说外部数据服务.shared.cachedBangumiComments(subjectID: bgmID) {
+            _comments = State(initialValue: cachedComments)
+        }
+    }
 
     private var entry: 本地资料库条目? {
-        library.条目.first { $0.id == 目标.作品键 }
+        library.条目(id: 目标.作品键)
     }
 
     private var 类型: 作品类型 {
@@ -195,10 +165,11 @@ struct 作品详情: View {
             .toolbar { toolbarContent }
             .task(id: 目标) { await load(forceRefresh: false) }
             .task(id: 全部主题曲.map(\.id) + [主题曲人工匹配版本]) { await 匹配主题曲() }
-            .onReceive(NotificationCenter.default.publisher(for: 主题曲映射.人工匹配已更新通知).receive(on: DispatchQueue.main)) { _ in
+            .onReceive(NotificationCenter.default.publisher(for: 主题曲映射.映射已更新通知).receive(on: DispatchQueue.main)) { _ in
                 主题曲人工匹配版本 += 1
             }
             .task(id: 相关推荐任务键) { await 载入相关推荐() }
+            .task(id: "comments|\(已知BangumiID ?? 0)") { await loadComments() }
             .onChange(of: colorScheme) { _, _ in
                 textSamples = [:]
                 textSampleURL = nil
@@ -210,7 +181,7 @@ struct 作品详情: View {
                         .environmentObject(parentalControls)
                         .平台近全屏弹窗(dragIndicator: .visible)
                         // 和视觉小说详情一样，从右上角的按钮放大出来
-                        .navigationTransition(.zoom(sourceID: "InfoSheet", in: editNamespace))
+                        .弹窗缩放转场(sourceID: "InfoSheet", in: editNamespace)
                 }
             }
             .无法编辑资料库提示($需要登录的平台)
@@ -218,13 +189,13 @@ struct 作品详情: View {
                 if let entry {
                     作品资料库编辑页面(entry: entry, title: 主标题)
                         .平台近全屏弹窗(dragIndicator: .visible)
-                        .navigationTransition(.zoom(sourceID: "EditSheet", in: editNamespace))
+                        .弹窗缩放转场(sourceID: "EditSheet", in: editNamespace)
                 }
             }
             .sheet(isPresented: $showsDescriptionSheet) {
                 if let 简介 = 显示简介 {
                     作品简介页面(简介: 简介) { showsDescriptionSheet = false }
-                        .navigationTransition(.zoom(sourceID: "DescriptionSheet", in: editNamespace))
+                        .弹窗缩放转场(sourceID: "DescriptionSheet", in: editNamespace)
                 }
             }
             .translationTask(descriptionTranslationConfiguration) { session in
@@ -234,8 +205,20 @@ struct 作品详情: View {
                 translatedDescription = nil
                 showTranslatedDescription = false
             }
+            .onChange(of: targetLanguage) { _, newLanguage in
+                guard 类型 == .anime else { return }
+                let needsAnnict = newLanguage == .japanese && detail?.各来源简介[.annict] == nil
+                let needsTMDB = TMDB配置.isConfigured
+                    && detail?.TMDB路径 != nil
+                    && detail?.各来源简介[.tmdb]?.语言 != newLanguage.tmdbLanguageCode
+                guard needsAnnict || needsTMDB else { return }
+                Task { await load(forceRefresh: false) }
+            }
             .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).receive(on: RunLoop.main)) { _ in
-                设置版本 += 1
+                let next = 当前评分与封面设置签名
+                if next != 设置签名 {
+                    设置签名 = next
+                }
             }
             .overlay(alignment: .bottom) {
                 模糊解除提示(isPresented: blurRevealConfirmation.isPromptVisible)
@@ -260,9 +243,7 @@ struct 作品详情: View {
                 withAnimation(
                     reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82)
                 ) {
-                    moreCommentsPullDistance = 0
-                    moreCommentsPullIsArmed = false
-                    moreCommentsPullFeedbackIssued = false
+                    moreCommentsPull.重置()
                 }
             }
             .alert(
@@ -291,10 +272,9 @@ struct 作品详情: View {
 
     // MARK: 简介
 
-    /// 按“简介”设置选择的简介。
+    /// 按作品类型与“语言与地区”的简介语言设置选取的简介。
     private var 当前简介: 作品详细信息.简介文本? {
-        _ = 设置版本
-        return detail?.简介(偏好: 简介来源.当前(类型))
+        detail?.简介文本信息(目标语言: targetLanguage.rawValue)
     }
 
     /// 去掉结尾的来源说明（例如 MAL 的“[Written by MAL Rewrite]”），与视觉小说简介相同。
@@ -311,8 +291,9 @@ struct 作品详情: View {
         entry?.状态 == .completed || entry?.状态 == .dropped
     }
 
-    /// 简介已经是翻译目标语言时不提供翻译。
+    /// 偏好语言为英语（关闭翻译）或简介已经是偏好语言时不提供翻译。
     private var 提供简介翻译: Bool {
+        guard targetLanguage.需要翻译 else { return false }
         guard let language = 当前简介?.语言 else { return true }
         let source = Locale.Language(identifier: language)
         let target = targetLanguage.localeLanguage
@@ -320,9 +301,47 @@ struct 作品详情: View {
         return source.maximalIdentifier.contains("Hant") != target.maximalIdentifier.contains("Hant")
     }
 
+    /// 更新简介或详情时禁止布局动画，避免卡片高度变化触发 Liquid Glass 框体跳动；
+    /// 仅在下一帧对简介文字本身做淡入。
+    private func updateDescriptionPresentation(
+        updates: () -> Void
+    ) {
+        let previousDescription = 显示简介
+        descriptionPresentationGeneration += 1
+        let generation = descriptionPresentationGeneration
+
+        var transaction = Transaction()
+        transaction.animation = nil
+        transaction.disablesAnimations = true
+        var shouldFadeIn = false
+        withTransaction(transaction) {
+            updates()
+            if 显示简介 != previousDescription, 显示简介 != nil {
+                shouldFadeIn = true
+                if !reduceMotion {
+                    descriptionPresentationOpacity = 0
+                }
+            } else {
+                descriptionPresentationOpacity = 1
+            }
+        }
+
+        guard shouldFadeIn, !reduceMotion else {
+            descriptionPresentationOpacity = 1
+            return
+        }
+        Task { @MainActor in
+            await Task.yield()
+            guard generation == descriptionPresentationGeneration else { return }
+            withAnimation(.easeInOut(duration: 0.2)) {
+                descriptionPresentationOpacity = 1
+            }
+        }
+    }
+
     private func requestDescriptionTranslation() {
         if translatedDescription != nil {
-            withAnimation(.easeInOut(duration: 0.2)) {
+            updateDescriptionPresentation {
                 showTranslatedDescription.toggle()
             }
             return
@@ -346,8 +365,10 @@ struct 作品详情: View {
         isTranslatingDescription = true
         do {
             let response = try await session.translate(原始简介)
-            translatedDescription = response.targetText
-            showTranslatedDescription = true
+            updateDescriptionPresentation {
+                translatedDescription = response.targetText
+                showTranslatedDescription = true
+            }
         } catch {
             showTranslatedDescription = false
         }
@@ -356,22 +377,32 @@ struct 作品详情: View {
 
     // MARK: 载入
 
-    /// 这部作品在推荐模型里的候选编号：有 MAL ID 用 MAL，否则用 AniList、Bangumi 的 ID。
+    /// 这部作品在推荐模型里的候选编号：打开页面时即可从 `目标` 构造，无需等待完整详情返回。
     private var 相关推荐编号: [String] {
-        guard let detail else { return [] }
-        let malID = 目标.malID > 0 ? 目标.malID : detail.malID
-        var keys = malID > 0 ? 作品推荐模型.候选编号(条目ID: "", 类型: detail.类型, malID: malID) : []
-        keys += 作品推荐模型.候选编号(条目ID: 目标.作品键, 类型: detail.类型, malID: nil)
+        let type = 类型
+        let malID = 目标.malID > 0 ? 目标.malID : (detail?.malID ?? 0)
+        var keys = malID > 0 ? 作品推荐模型.候选编号(条目ID: "", 类型: type, malID: malID) : []
+        keys += 作品推荐模型.候选编号(条目ID: 目标.作品键, 类型: type, malID: nil)
         return keys
     }
 
     private var 相关推荐任务键: String {
-        "\(相关推荐编号)|\(detail?.类型.rawValue ?? "")|\(contentFilterEnabled)|\(library.修订号)"
+        "\(相关推荐编号)|\(类型.rawValue)|\(contentFilterEnabled)"
+    }
+
+    private var 已知BangumiID: Int? {
+        if let id = detail?.bangumiID, id > 0 { return id }
+        if let id = 目标.bangumiID, id > 0 { return id }
+        if let id = 作品映射.平台ID(目标.作品键, 平台: .bangumi, 类型: 类型).flatMap(Int.init), id > 0 {
+            return id
+        }
+        return nil
     }
 
     private func 载入相关推荐() async {
-        guard let type = detail?.类型 else { return }
-        let items = await 作品推荐中心.shared.相关推荐(作品: 相关推荐编号, 类型: type, 包含成人内容: !contentFilterEnabled)
+        let keys = 相关推荐编号
+        guard !keys.isEmpty else { return }
+        let items = await 作品推荐中心.shared.相关推荐(作品: keys, 类型: 类型, 包含成人内容: !contentFilterEnabled)
         guard !Task.isCancelled else { return }
         相关推荐 = items.compactMap {
             if case .作品(let work) = $0 { return work }
@@ -379,9 +410,31 @@ struct 作品详情: View {
         }
     }
 
+    private func loadComments(forceRefresh: Bool = false) async {
+        guard let bangumiID = 已知BangumiID else { return }
+        isLoadingComments = true
+        commentsError = nil
+        defer { isLoadingComments = false }
+        do {
+            let loaded = try await 视觉小说外部数据服务.shared.bangumiComments(
+                subjectID: bangumiID,
+                forceRefresh: forceRefresh
+            )
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                comments = loaded
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            commentsError = error.localizedDescription
+        }
+    }
+
     /// 已经在“系列”里的不重复显示。
-    private func 显示的相关推荐(_ detail: 作品详细信息) -> [作品搜索结果] {
-        let relatedIDs = Set(detail.相关.map(\.id))
+    private func 显示的相关推荐(_ detail: 作品详细信息?) -> [作品搜索结果] {
+        let relatedIDs = Set((detail?.相关 ?? []).map(\.id))
         return 相关推荐.filter { $0.malID == 0 || !relatedIDs.contains("\($0.详情目标.kind.rawValue):\($0.malID)") }
     }
 
@@ -407,7 +460,7 @@ struct 作品详情: View {
                     bangumiToken: try? await PaperVNSync中心.shared.bangumi?.validAccessToken(),
                     forceRefresh: forceRefresh
                 )
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) {
+            updateDescriptionPresentation {
                 detail = value
             }
             // 资料库列表按这里的评分显示，和详情页一致
@@ -415,13 +468,6 @@ struct 作品详情: View {
                 作品评分快照存储.shared.记下(value.评分快照, 作品键: entry.id)
             }
             refreshTextSamples()
-            if let bangumiID = value.bangumiID {
-                isLoadingComments = true
-                comments = (try? await 视觉小说外部数据服务.shared.bangumiComments(
-                    subjectID: bangumiID
-                )) ?? []
-                isLoadingComments = false
-            }
         } catch {
             if detail == nil { errorMessage = error.localizedDescription }
         }
@@ -556,8 +602,14 @@ struct 作品详情: View {
 
     /// 列表里的封面优先：资料库、搜索结果和相关作品里看到的是哪张图，详情页就显示哪张，
     /// 不会因为详情从别的平台载入了另一张封面而对不上；列表没有封面时才用详情的。
+    /// 列表里的是 MAL 的封面（太小，见 作品封面）时先不显示，等详情读完用详情的封面，免得显示后又换成另一张。
     private var imageURLs: [URL] {
-        [目标.封面, detail?.封面]
+        let candidates: [String?] = if 作品封面.是MAL图片(目标.封面) {
+            detail == nil && errorMessage == nil ? [] : [detail?.封面, 目标.封面]
+        } else {
+            [目标.封面, detail?.封面]
+        }
+        return candidates
             .compactMap { value -> URL? in
                 guard let value,
                       let url = URL(string: value),
@@ -582,9 +634,11 @@ struct 作品详情: View {
                 loadedImage: loadedHeroImage,
                 loadedImageURL: loadedHeroImageURL,
                 outgoingImage: outgoingHeroImage,
+                outgoingImageURL: outgoingHeroImageURL,
                 aspectRatio: heroSourceAspectRatio,
                 transitionProgress: heroImageTransitionProgress,
                 reduceMotion: reduceMotion,
+                imageRevision: heroImageRevision,
                 onImageLoaded: { url, image, size in
                     activateHeroImage(image, size: size, for: url)
                 },
@@ -613,6 +667,21 @@ struct 作品详情: View {
                         loadingContent
                             .transition(.opacity)
                     }
+
+                    // 相关推荐与评论不阻塞于完整详情：一旦到达立即显示
+                    let recommendations = 显示的相关推荐(detail)
+                    if !recommendations.isEmpty {
+                        horizontalSection("相关") {
+                            ForEach(recommendations) { work in
+                                相关推荐卡片(work)
+                            }
+                        }
+                        .transition(.opacity)
+                    }
+
+                    if 已知BangumiID != nil {
+                        commentsSection
+                    }
                 }
             }
             // 与视觉小说详情相同：在页面底部继续上拉打开全部评论
@@ -620,9 +689,7 @@ struct 作品详情: View {
                 详情底部继续上划修饰器(
                     isEnabled: hasMoreComments,
                     onBegan: {
-                        moreCommentsPullDistance = 0
-                        moreCommentsPullIsArmed = false
-                        moreCommentsPullFeedbackIssued = false
+                        moreCommentsPull.重置()
                     },
                     onChanged: updateMoreCommentsPull,
                     onEnded: finishMoreCommentsPull,
@@ -641,6 +708,7 @@ struct 作品详情: View {
             viewportSize = size
         }
         .沉浸详情折叠区域(读取到: $divisionFrame)
+        .沉浸详情侧边栏(读取到: $侧边栏)
         .scrollIndicators(.hidden)
         .coordinateSpace(name: "ImmersiveDetailScroll")
         .onPreferenceChange(视觉小说沉浸取样框PreferenceKey.self) { frames in
@@ -704,28 +772,40 @@ struct 作品详情: View {
         return hasTags ? 316 : 148
     }
 
+    private var 当前评分与封面设置签名: String {
+        let type = 类型
+        let defaults = UserDefaults.standard
+        let rSources = defaults.string(forKey: 评分设置.来源键(type)) ?? ""
+        let rMethod = defaults.string(forKey: 评分设置.方式键(type)) ?? ""
+        let cover = defaults.string(forKey: 封面来源.设置键(type)) ?? ""
+        return "\(type.rawValue)|\(rSources)|\(rMethod)|\(cover)"
+    }
+
     private func hero(
         imageURLs: [URL],
         dragContext: 沉浸封面拖动上下文
     ) -> some View {
-        GeometryReader { proxy in
+        let descriptionExtension = heroDescriptionExtension(imageURLs: imageURLs)
+        let transitionProgress = min(max(dragContext.progress, 0), 1)
+        let fadeOverflow: CGFloat = 72
+        let isShowingSkeleton = detail == nil && errorMessage == nil
+
+        return GeometryReader { proxy in
             let width = proxy.size.width
             let heroHeight = proxy.size.height
-            let fadeOverflow: CGFloat = 72
             let scrollFrame = proxy.frame(in: .named("ImmersiveDetailScroll"))
             let samplingFrame = proxy.frame(in: .named("ImmersiveDetailSampling"))
             let pullDown = scrollFrame.minY.isFinite ? max(scrollFrame.minY, 0) : 0
-            let descriptionExtension = heroDescriptionExtension(imageURLs: imageURLs)
             let expandedHeroHeight = expandedHeroHeight(
                 width: width,
                 collapsedHeight: heroHeight
             )
-            let transitionProgress = min(max(dragContext.progress, 0), 1)
             let expandedImageTopInset = max(
                 (viewportSize.height - expandedHeroHeight) / 2,
                 0
             )
-            let imageTopInset = expandedImageTopInset * transitionProgress
+            // 展开后封面跟随内容一起下拉，不再固定在顶部
+            let imageTopInset = (expandedImageTopInset + pullDown) * transitionProgress
             let layoutHeroHeight = heroHeight
                 + (expandedHeroHeight - heroHeight) * transitionProgress
             let renderedHeight = layoutHeroHeight
@@ -734,54 +814,83 @@ struct 作品详情: View {
                 + (fadeOverflow + descriptionExtension) * (1 - transitionProgress)
             let sampleImageFrame = CGRect(
                 x: samplingFrame.minX,
-                y: samplingFrame.minY - pullDown,
+                y: samplingFrame.minY,
                 width: width,
                 height: heroHeight + fadeOverflow + descriptionExtension
             )
             let primaryInformationStart = heroHeight + 24 - descriptionOverlap + pullDown
             let regularTransitionStart = min(
-                max(primaryInformationStart / renderedHeight, 0),
+                max(primaryInformationStart / max(renderedHeight, 1), 0),
                 1
             )
 
-            ZStack(alignment: .top) {
-                if !imageURLs.isEmpty {
-                    沉浸封面拖动图层(
-                        isExpanded: dragContext.isExpanded,
-                        hasImage: true,
-                        progress: dragContext.progressBinding,
-                        onExpansionChanged: dragContext.onExpansionChanged,
-                        onBounceChanged: dragContext.onBounceChanged,
-                        onGestureActivityChanged: dragContext.onGestureActivityChanged,
-                        onTap: nil
-                    ) { pullProgress in
-                        heroImagePresentation(
-                            extendsThroughDescription: descriptionExtension > 0,
-                            regularTransitionStart: regularTransitionStart,
-                            width: width,
-                            heroHeight: heroHeight,
-                            renderedHeight: renderedHeight,
-                            backgroundHeight: heroHeight + fadeOverflow + descriptionExtension,
-                            imageTopInset: imageTopInset,
-                            minimumRasterHeight: heroHeight
-                                + fadeOverflow
-                                + descriptionExtension
-                                + 160,
-                            pullProgress: pullProgress
-                        )
-                    }
-                } else if detail == nil, errorMessage == nil {
-                    ZStack {
-                        Color.secondary.opacity(0.12)
-                        ProgressView()
-                    }
-                    .frame(width: width, height: renderedHeight)
-                } else {
-                    平台内容不可用视图("无封面", systemImage: "photo")
+            let heroKey = 视觉小说沉浸封面层键(
+                hasImage: !imageURLs.isEmpty,
+                isShowingInitialSkeleton: isShowingSkeleton,
+                isExpanded: dragContext.isExpanded,
+                progress: dragContext.progress,
+                isRestricted: false,
+                contentRestrictionMethod: .blurred,
+                revealHeroImage: false,
+                loadedImage: loadedHeroImage,
+                loadedImageURL: loadedHeroImageURL,
+                outgoingImage: outgoingHeroImage,
+                outgoingImageURL: outgoingHeroImageURL,
+                imageRevision: heroImageRevision,
+                imageTransitionProgress: heroImageTransitionProgress,
+                aspectRatio: heroSourceAspectRatio,
+                reduceMotion: reduceMotion,
+                isRegularWidth: horizontalSizeClass == .regular,
+                侧边栏: 侧边栏,
+                width: width,
+                heroHeight: heroHeight,
+                renderedHeight: renderedHeight,
+                descriptionExtension: descriptionExtension,
+                imageTopInset: imageTopInset,
+                regularTransitionStart: regularTransitionStart
+            )
+
+            视觉小说沉浸封面层(key: heroKey) {
+                ZStack(alignment: .top) {
+                    if !imageURLs.isEmpty {
+                        沉浸封面拖动图层(
+                            isExpanded: dragContext.isExpanded,
+                            hasImage: true,
+                            progress: dragContext.progressBinding,
+                            onExpansionChanged: dragContext.onExpansionChanged,
+                            onBounceChanged: dragContext.onBounceChanged,
+                            onGestureActivityChanged: dragContext.onGestureActivityChanged,
+                            onTap: nil
+                        ) { pullProgress in
+                            heroImagePresentation(
+                                extendsThroughDescription: descriptionExtension > 0,
+                                regularTransitionStart: regularTransitionStart,
+                                width: width,
+                                heroHeight: heroHeight,
+                                renderedHeight: renderedHeight,
+                                backgroundHeight: heroHeight + fadeOverflow + descriptionExtension,
+                                imageTopInset: imageTopInset,
+                                minimumRasterHeight: heroHeight
+                                    + fadeOverflow
+                                    + descriptionExtension
+                                    + 160,
+                                pullProgress: pullProgress
+                            )
+                        }
+                    } else if isShowingSkeleton {
+                        ZStack {
+                            Color.secondary.opacity(0.12)
+                            ProgressView()
+                        }
                         .frame(width: width, height: renderedHeight)
+                    } else {
+                        平台内容不可用视图("无封面", systemImage: "photo")
+                            .frame(width: width, height: renderedHeight)
+                    }
                 }
+                .frame(width: width, height: renderedHeight)
             }
-            .frame(width: width, height: renderedHeight)
+            .equatable()
             .offset(y: -pullDown)
             .视觉小说沉浸取样框(["image": sampleImageFrame])
         }
@@ -792,7 +901,8 @@ struct 作品详情: View {
         )
         .frame(maxWidth: .infinity)
         .padding(.bottom, heroLayoutExtension(pullProgress: dragContext.progress))
-        .offset(y: -dragContext.bounceOffset)
+        // 展开后封面跟随卡片一起回弹
+        .offset(y: -dragContext.bounceOffset * (1 - min(max(dragContext.progress, 0), 1)))
     }
 
     private func heroImagePresentation(
@@ -807,42 +917,72 @@ struct 作品详情: View {
         pullProgress: CGFloat
     ) -> some View {
         let transitionProgress = min(max(pullProgress, 0), 1)
-        let sourceAspectRatio = heroSourceAspectRatio ?? (1 / 0.72)
-        let horizontalInset: CGFloat = horizontalSizeClass == .regular ? 48 : 32
-        let expandedWidth = max(
-            min(width - horizontalInset, heroHeight * sourceAspectRatio),
-            1
-        )
-        let expandedHeight = max(expandedWidth / sourceAspectRatio, 1)
-        let imageWidth = width + (expandedWidth - width) * transitionProgress
+        let expandedSize = expandedHeroSize(width: width, collapsedHeight: heroHeight)
+        let imageWidth = width + (expandedSize.width - width) * transitionProgress
         let presentationHeight = backgroundHeight
-            + (expandedHeight - backgroundHeight) * transitionProgress
+            + (expandedSize.height - backgroundHeight) * transitionProgress
         let cornerRadius = 28 * transitionProgress
 
-        return rasterizedHeroImage(
-            extendsThroughDescription: extendsThroughDescription,
-            regularTransitionStart: regularTransitionStart,
-            revealProgress: transitionProgress,
-            width: imageWidth,
-            renderedHeight: presentationHeight,
-            minimumRasterHeight: minimumRasterHeight
+        return 沉浸封面绘制.渲染(
+            heroImage,
+            宽度: imageWidth,
+            高度: presentationHeight,
+            最小画布高度: minimumRasterHeight,
+            画布宽度: width,
+            最大高度: max(backgroundHeight, expandedSize.height),
+            渐变: 沉浸封面绘制.渐变(
+                延伸到信息区: extendsThroughDescription,
+                常规宽度: horizontalSizeClass == .regular,
+                常规过渡起点: regularTransitionStart,
+                有侧边栏: 侧边栏.存在
+            ),
+            展开进度: transitionProgress
         )
         .平台背景延伸效果()
         .frame(width: imageWidth, height: presentationHeight)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .frame(maxWidth: .infinity, alignment: .top)
-        .offset(y: imageTopInset)
+        .offset(x: 侧边栏.居中偏移 * transitionProgress, y: imageTopInset)
         .frame(width: width, height: renderedHeight, alignment: .top)
     }
 
-    private func expandedHeroHeight(width: CGFloat, collapsedHeight: CGFloat) -> CGFloat {
-        let sourceAspectRatio = heroSourceAspectRatio ?? (1 / 0.72)
-        let horizontalInset: CGFloat = horizontalSizeClass == .regular ? 48 : 32
-        let expandedWidth = max(
-            min(width - horizontalInset, collapsedHeight * sourceAspectRatio),
-            1
+    private func expandedHeroSize(width: CGFloat, collapsedHeight: CGFloat) -> CGSize {
+        沉浸封面绘制.展开尺寸(
+            宽度: width,
+            收起高度: collapsedHeight,
+            宽高比: heroSourceAspectRatio,
+            常规宽度: horizontalSizeClass == .regular,
+            侧栏宽度: 侧边栏.宽度
         )
-        return max(expandedWidth / sourceAspectRatio, 1)
+    }
+
+    private func expandedHeroHeight(width: CGFloat, collapsedHeight: CGFloat) -> CGFloat {
+        expandedHeroSize(width: width, collapsedHeight: collapsedHeight).height
+    }
+
+    private var heroImage: 沉浸封面绘制.图片 {
+        let currentSource = loadedHeroImage != nil
+            ? loadedHeroImageURL.flatMap {
+                CachedAsyncImage.cachedHeroPlatformImage(for: $0, superResolution: true)
+            }
+            : nil
+        let outgoingSource = outgoingHeroImage != nil
+            ? outgoingHeroImageURL.flatMap {
+                CachedAsyncImage.cachedHeroPlatformImage(for: $0, superResolution: true)
+            }
+            : nil
+        return 沉浸封面绘制.图片(
+            当前: loadedHeroImage,
+            淡出: outgoingHeroImage,
+            淡入进度: heroImageTransitionProgress,
+            宽高比: heroSourceAspectRatio,
+            减弱动态效果: reduceMotion,
+            常规宽度: horizontalSizeClass == .regular,
+            当前源图: currentSource?.image.cgImage,
+            当前键: currentSource?.key,
+            淡出源图: outgoingSource?.image.cgImage,
+            淡出键: outgoingSource?.key
+        )
     }
 
     private func heroLayoutExtension(pullProgress: CGFloat) -> CGFloat {
@@ -850,144 +990,20 @@ struct 作品详情: View {
         guard width > 0, viewportSize.height > 0 else { return 0 }
         let transitionProgress = min(max(pullProgress, 0), 1)
         let collapsedHeight = horizontalSizeClass == .regular ? CGFloat(420) : width * 0.72
-        let expandedHeight = expandedHeroHeight(width: width, collapsedHeight: collapsedHeight)
+        // 封面层横向铺进侧栏，按封面层的实际宽高计算展开尺寸；卡片位置仍按内容宽度
+        let heroWidth = width + 侧边栏.宽度
+        let heroHeight = horizontalSizeClass == .regular ? CGFloat(420) : heroWidth * 0.72
+        let expandedHeight = expandedHeroHeight(width: heroWidth, collapsedHeight: heroHeight)
         let expandedTopInset = max((viewportSize.height - expandedHeight) / 2, 0)
         return max(expandedTopInset + expandedHeight - collapsedHeight, 0) * transitionProgress
-    }
-
-    private func heroGradient(
-        extendsThroughDescription: Bool,
-        regularTransitionStart: CGFloat
-    ) -> 沉浸封面渐变方案 {
-        if extendsThroughDescription, horizontalSizeClass == .regular {
-            return .常规(transitionStart: regularTransitionStart)
-        }
-        return extendsThroughDescription ? .紧凑延伸 : .紧凑标准
-    }
-
-    private func rasterizedHeroImage(
-        extendsThroughDescription: Bool,
-        regularTransitionStart: CGFloat,
-        revealProgress: CGFloat,
-        width: CGFloat,
-        renderedHeight: CGFloat,
-        minimumRasterHeight: CGFloat
-    ) -> some View {
-        let rasterBucket: CGFloat = 128
-        let rasterHeight = max(
-            (minimumRasterHeight / rasterBucket).rounded(.up) * rasterBucket,
-            (renderedHeight / rasterBucket).rounded(.up) * rasterBucket
-        )
-
-        return ZStack(alignment: .top) {
-            heroImageComposition(
-                gradient: heroGradient(
-                    extendsThroughDescription: extendsThroughDescription,
-                    regularTransitionStart: regularTransitionStart
-                ),
-                revealProgress: revealProgress
-            )
-            .frame(width: width, height: renderedHeight)
-        }
-        .frame(width: width, height: rasterHeight, alignment: .top)
-        .drawingGroup(opaque: false, colorMode: .nonLinear)
-        .frame(width: width, height: renderedHeight, alignment: .top)
-        .clipped()
-    }
-
-    /// 清晰、中等模糊、重度模糊三层封面按渐变叠加，再整体渐隐，与视觉小说详情相同。
-    private func heroImageComposition(
-        gradient: 沉浸封面渐变方案,
-        revealProgress: CGFloat
-    ) -> some View {
-        let revealProgress = min(max(revealProgress, 0), 1)
-
-        return ZStack {
-            heroImageLayer(revealProgress: revealProgress)
-                .mask {
-                    ZStack {
-                        LinearGradient(
-                            stops: gradient.sharp.gradientStops,
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                        Color.white.opacity(revealProgress)
-                    }
-                }
-
-            heroImageLayer(revealProgress: revealProgress)
-                .blur(radius: gradient.mediumBlurRadius)
-                .mask {
-                    LinearGradient(
-                        stops: gradient.medium.gradientStops,
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                }
-                .opacity(1 - revealProgress)
-
-            heroImageLayer(revealProgress: revealProgress)
-                .blur(radius: gradient.heavyBlurRadius)
-                .mask {
-                    LinearGradient(
-                        stops: gradient.heavy.gradientStops,
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                }
-                .opacity(1 - revealProgress)
-        }
-        .compositingGroup()
-        .mask {
-            ZStack {
-                LinearGradient(
-                    stops: gradient.fade.gradientStops,
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                Color.white.opacity(revealProgress)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func heroImageLayer(revealProgress: CGFloat) -> some View {
-        if loadedHeroImage != nil || outgoingHeroImage != nil {
-            ZStack {
-                if let outgoingHeroImage {
-                    alignedHeroImage(outgoingHeroImage, revealProgress: revealProgress)
-                }
-                if let loadedHeroImage {
-                    alignedHeroImage(loadedHeroImage, revealProgress: revealProgress)
-                        .opacity(heroImageTransitionProgress)
-                        .animation(
-                            reduceMotion ? nil : .easeInOut(duration: 0.3),
-                            value: heroImageTransitionProgress
-                        )
-                }
-            }
-        } else {
-            Color.secondary.opacity(0.12)
-        }
-    }
-
-    private func alignedHeroImage(_ image: Image, revealProgress: CGFloat) -> some View {
-        GeometryReader { proxy in
-            image
-                .resizable()
-                .aspectRatio(heroSourceAspectRatio, contentMode: .fill)
-                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
-                .offset(y: horizontalSizeClass == .regular ? -60 * (1 - revealProgress) : 0)
-        }
-        .clipped()
     }
 
     private func activateHeroImage(_ image: Image, size: CGSize, for url: URL) {
         guard shouldAcceptImage(at: url) else { return }
 
+        // 同一个地址再回调一次是超分辨率处理完了（之前是模糊的预览），也淡入
         let shouldCrossfade = !reduceMotion
             && loadedHeroImage != nil
-            && loadedHeroImageURL != url
         let shouldFadeIn = !reduceMotion && loadedHeroImage == nil
         let shouldAnimate = shouldCrossfade || shouldFadeIn
         heroImageTransitionGeneration += 1
@@ -998,9 +1014,11 @@ struct 作品详情: View {
         transaction.disablesAnimations = true
         withTransaction(transaction) {
             outgoingHeroImage = shouldCrossfade ? loadedHeroImage : nil
+            outgoingHeroImageURL = shouldCrossfade ? loadedHeroImageURL : nil
             loadedHeroImage = image
             loadedHeroImageURL = url
             loadedHeroImageSize = size
+            heroImageRevision += 1
             heroImageTransitionProgress = shouldAnimate ? 0 : 1
         }
 
@@ -1016,6 +1034,7 @@ struct 作品详情: View {
             cleanup.disablesAnimations = true
             withTransaction(cleanup) {
                 outgoingHeroImage = nil
+                outgoingHeroImageURL = nil
             }
         }
     }
@@ -1083,7 +1102,7 @@ struct 作品详情: View {
                 ? .常规取样(
                     transitionStart: (heroHeight + 24 - descriptionOverlap) / layerHeight
                 )
-                : descriptionExtension > 0 ? .紧凑延伸 : .紧凑标准,
+                : descriptionExtension > 0 ? .紧凑延伸(有侧边栏: 侧边栏.存在) : .紧凑标准,
             itemCounts: ["tags": 内联标签.count],
             geometry: geometry
         )
@@ -1188,21 +1207,26 @@ struct 作品详情: View {
                     if showsDescriptionCard {
                         descriptionContent(fillsAvailableHeight: true)
                             .frame(maxWidth: .infinity, alignment: .topLeading)
+                            .transition(.identity)
                     }
                 }
                 .padding(.horizontal, pageHorizontalPadding)
+                .transition(.identity)
             } else {
                 metadata()
                     .padding(.horizontal, pageHorizontalPadding)
+                    .transition(.identity)
 
                 if showsDescriptionCard {
                     descriptionContent()
                         .padding(.horizontal, pageHorizontalPadding)
+                        .transition(.identity)
                 }
             }
 
             if !显示标签.isEmpty {
                 inlineTags
+                    .transition(.identity)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1218,14 +1242,17 @@ struct 作品详情: View {
                 Spacer(minLength: 14)
             }
 
-            if let detail {
-                stats(detail)
-                    .沉浸详情文字阴影(style)
-            } else {
-                loadingStats
+            ZStack(alignment: .topLeading) {
+                if let detail {
+                    stats(detail)
+                        .沉浸详情文字阴影(style)
+                } else {
+                    loadingStats
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { 信息区宽度 = $0 }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
         .frame(maxHeight: fillsAvailableHeight ? .infinity : nil, alignment: .topLeading)
@@ -1329,16 +1356,27 @@ struct 作品详情: View {
 
     private var loadingStats: some View {
         let style = textStyle(for: "loading")
+        let rowSpacing: CGFloat = horizontalSizeClass == .regular ? 14 : 8
 
         return HStack(alignment: .top, spacing: 10) {
-            VStack(alignment: .leading, spacing: 8) {
-                metadataItem(icon: "chart.bar.xaxis", title: "评分", text: "8.50（999人评分）", style: style)
+            VStack(alignment: .leading, spacing: rowSpacing) {
+                metadataItem(
+                    icon: "chart.bar.xaxis",
+                    title: "评分",
+                    text: "8.50（999人评分）",
+                    valueLineLimit: 1,
+                    valueMinimumScaleFactor: 0.82,
+                    style: style
+                )
                 metadataItem(icon: "clock", title: "篇幅", text: "正在加载…", style: style)
             }
-            VStack(alignment: .leading, spacing: 8) {
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            VStack(alignment: .leading, spacing: rowSpacing) {
                 metadataItem(icon: "calendar", title: "发行日期", text: "正在加载…", style: style)
                 metadataItem(icon: "checkmark.circle", title: "状态", text: "正在加载…", style: style)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.leading, 6)
         }
         .redacted(reason: .placeholder)
@@ -1346,16 +1384,7 @@ struct 作品详情: View {
         .accessibilityLabel("正在加载…")
     }
 
-    /// 评分文字缩到最小（0.82）仍放不下半栏时（热门动画的评分人数很多），评分独占一行，放送状态移到“更多信息”。
-    private var 评分独占一行: Bool {
-        guard 评分文字宽度 > 0, 信息区宽度 > 0 else { return false }
-        // 两栏间距 10，每栏左侧是 18 宽的图标和 9 的间距
-        let columnTextWidth = (信息区宽度 - 10) / 2 - 18 - 9
-        return 评分文字宽度 * 0.82 > columnTextWidth
-    }
-
-    private func stats(_ detail: 作品详细信息) -> some View {
-        let rowSpacing: CGFloat = horizontalSizeClass == .regular ? 14 : 8
+    private func 评分文本(_ detail: 作品详细信息) -> String? {
         // AniList 只有人气没有评分人数，不计入人数
         let 已选平台 = 评分设置.已选平台(detail.类型)
         let 评分人数 = [
@@ -1366,10 +1395,26 @@ struct 作品详情: View {
         let voteText = 评分人数.isEmpty
             ? nil
             : String(localized: "\(评分人数.reduce(0, +))人评分")
-        let ratingText = detail.综合评分.map { score in
+        return detail.综合评分.map { score in
             let value = String(format: "%.2f", score.分数)
             return voteText.map { "\(value)（\($0)）" } ?? value
         }
+    }
+
+    /// 评分文字缩到最小（0.82）仍放不下半栏时（热门动画的评分人数很多），评分独占一行，放送状态移到“更多信息”。
+    private var 评分独占一行: Bool {
+        _ = dynamicTypeSize
+        guard let detail, let ratingText = 评分文本(detail), 信息区宽度 > 0 else { return false }
+        let font = UIFont.preferredFont(forTextStyle: .subheadline)
+        let textWidth = (ratingText as NSString).size(withAttributes: [.font: font]).width
+        // 两栏间距 10，每栏左侧是 18 宽的图标和 9 的间距
+        let columnTextWidth = (信息区宽度 - 10) / 2 - 18 - 9
+        return textWidth * 0.82 > columnTextWidth
+    }
+
+    private func stats(_ detail: 作品详细信息) -> some View {
+        let rowSpacing: CGFloat = horizontalSizeClass == .regular ? 14 : 8
+        let ratingText = 评分文本(detail)
 
         let rating = ratingText.map { text in
             metadataItem(
@@ -1437,17 +1482,6 @@ struct 作品详情: View {
                 }
             }
         }
-        // 量出评分文字原本的宽度和信息区的宽度，决定评分是否独占一行
-        .background(alignment: .topLeading) {
-            if let ratingText {
-                Text(verbatim: ratingText)
-                    .font(.subheadline.weight(.regular))
-                    .fixedSize()
-                    .hidden()
-                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { 评分文字宽度 = $0 }
-            }
-        }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { 信息区宽度 = $0 }
     }
 
     static func 状态文本(_ detail: 作品详细信息) -> String {
@@ -1490,7 +1524,7 @@ struct 作品详情: View {
     private func descriptionText(_ text: String, style: 沉浸详情文字样式) -> some View {
         简介预览文本视图(
             text: text,
-            lineLimit: 7,
+            lineLimit: 5,
             onTruncationChange: { isDescriptionTruncated = $0 }
         )
         .font(.body)
@@ -1503,7 +1537,7 @@ struct 作品详情: View {
         let 简介 = 显示简介
         let isHidden = blurDescription && !已看完或抛弃 && !revealDescription
 
-        return Group {
+        return ZStack(alignment: .topLeading) {
             if let 简介 {
                 HStack(alignment: .top, spacing: 10) {
                     Group {
@@ -1516,7 +1550,6 @@ struct 作品详情: View {
                                 .textSelection(.enabled)
                         }
                     }
-                    .lineLimit(5)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                     if 提供简介翻译 {
@@ -1536,6 +1569,7 @@ struct 作品详情: View {
                     }
                 }
                 .沉浸详情文字阴影(style)
+                .opacity(descriptionPresentationOpacity)
             } else {
                 简介预览文本视图(
                     text: String(repeating: "正在加载", count: 96),
@@ -1546,8 +1580,10 @@ struct 作品详情: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
+        .沉浸卡片平滑高度()
         .frame(maxHeight: fillsAvailableHeight ? .infinity : nil, alignment: .topLeading)
         .沉浸详情玻璃背景(
             外观,
@@ -1570,7 +1606,7 @@ struct 作品详情: View {
                 showsDescriptionSheet = true
             }
         }
-        .allowsHitTesting(简介 != nil)
+        .allowsHitTesting(简介 != nil && descriptionPresentationOpacity > 0.99)
         .视觉小说沉浸取样框(["description", "description.text"])
     }
 
@@ -1615,7 +1651,7 @@ struct 作品详情: View {
         let hasMore = 显示标签.count > tags.count || !剧透标签.isEmpty
         let 全部 = 可筛选标签
 
-        return 沉浸标签两行布局(spacing: 8, forcePlaceMoreButton: hasMore) {
+        return 沉浸标签两行(spacing: 8, forcePlaceMoreButton: hasMore) {
             ForEach(Array(tags.enumerated()), id: \.element) { index, tag in
                 let itemStyle = textStyle(for: "tags.item.\(index)")
                 Text(verbatim: AniList标签.显示名称(tag))
@@ -1704,14 +1740,16 @@ struct 作品详情: View {
                 ForEach(detail.角色) { character in
                     // 角色来自 AniList，点按打开角色详情（出场作品与声优）
                     NavigationLink {
-                        AniList人物详情(人物: AniList人物(
-                            种类: .角色,
-                            anilistID: character.id,
-                            名字: character.名字,
-                            原名: character.原名,
-                            图片: character.图片,
-                            作品: nil
-                        ))
+                        延迟构建视图 {
+                            AniList人物详情(人物: AniList人物(
+                                种类: .角色,
+                                anilistID: character.id,
+                                名字: character.名字,
+                                原名: character.原名,
+                                图片: character.图片,
+                                作品: nil
+                            ))
+                        }
                         .navigationTransition(.zoom(sourceID: "character-\(character.id)", in: editNamespace))
                     } label: {
                     // 角色名、声优名与视觉小说详情一样按“制作人员语言”设置显示
@@ -1755,13 +1793,15 @@ struct 作品详情: View {
                 ForEach(detail.相关) { related in
                     // 不用 NavigationLink(value:)：Today 等导航栈没有注册作品详情目标，点按没有反应
                     NavigationLink {
-                        作品详情(目标: 作品详情目标(
-                            kind: related.kind,
-                            malID: related.malID,
-                            标题: related.标题,
-                            封面: related.封面,
-                            多语言标题: related.多语言标题
-                        ))
+                        延迟构建视图 {
+                            作品详情(目标: 作品详情目标(
+                                kind: related.kind,
+                                malID: related.malID,
+                                标题: related.标题,
+                                封面: related.封面,
+                                多语言标题: related.多语言标题
+                            ))
+                        }
                         .navigationTransition(.zoom(sourceID: "related-\(related.id)", in: editNamespace))
                     } label: {
                         mediaCard(
@@ -1774,20 +1814,6 @@ struct 作品详情: View {
                     .buttonStyle(.plain)
                 }
             }
-        }
-
-        // 按这部作品推荐的作品
-        let recommendations = 显示的相关推荐(detail)
-        if !recommendations.isEmpty {
-            horizontalSection("相关") {
-                ForEach(recommendations) { work in
-                    相关推荐卡片(work)
-                }
-            }
-        }
-
-        if detail.bangumiID != nil {
-            commentsSection
         }
     }
 
@@ -1815,8 +1841,10 @@ struct 作品详情: View {
     private func 相关推荐卡片(_ work: 作品搜索结果) -> some View {
         let sourceID = "recommended-\(work.id)"
         return NavigationLink {
-            作品详情(目标: work.详情目标)
-                .navigationTransition(.zoom(sourceID: sourceID, in: editNamespace))
+            延迟构建视图 {
+                作品详情(目标: work.详情目标)
+            }
+            .navigationTransition(.zoom(sourceID: sourceID, in: editNamespace))
         } label: {
             mediaCard(
                 imageURL: work.封面,
@@ -1835,7 +1863,7 @@ struct 作品详情: View {
     /// 和点进去的详情页一样：资料库里的标题优先，最后按后台“作品标题”的设置替换。
     private func 相关作品标题(_ related: 作品详细信息.相关作品) -> AttributedString {
         let key = "mal-\(related.kind == .anime ? "anime" : "manga"):\(related.malID)"
-        let entry = library.条目.first { $0.id == key }
+        let entry = library.条目(id: key)
         let merged = 作品多语言标题.合并([entry?.多语言标题 ?? [], related.多语言标题 ?? []])
         let type = entry?.类型 ?? (related.kind == .anime ? .anime : .manga)
         return 卡片标题(titles: 作品标题覆盖.shared.应用(merged, 作品键: key, 类型: type) ?? merged, defaultTitle: related.标题)
@@ -1867,7 +1895,11 @@ struct 作品详情: View {
         let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
 
         return ZStack(alignment: .bottomLeading) {
-            CachedAsyncImage(url: imageURL.flatMap(URL.init(string:)), contentMode: .fill)
+            CachedAsyncImage(
+                url: imageURL.flatMap(URL.init(string:)),
+                contentMode: .fill,
+                targetMaxPixelSize: max(cardWidth, cardHeight) * 3
+            )
                 .frame(width: cardWidth, height: cardHeight)
                 .background(Color.secondary.opacity(0.12))
                 .clipShape(shape)
@@ -1903,9 +1935,16 @@ struct 作品详情: View {
         .overlay {
             shape.stroke(Color.white.opacity(0.12), lineWidth: 0.5)
         }
-        .shadow(color: .black.opacity(0.16), radius: 16, y: 9)
+        .background {
+            shape
+                .fill(Color.平台系统背景)
+                .shadow(color: .black.opacity(0.16), radius: 16, y: 9)
+        }
         .contentShape(shape)
     }
+
+    private var 评论双栏: Bool { 评论卡片布局.使用双栏(horizontalSizeClass) }
+    private var 评论预览条数: Int { 评论卡片布局.预览条数(双栏: 评论双栏) }
 
     private var commentsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -1919,10 +1958,34 @@ struct 作品详情: View {
                 }
             }
 
+            if let commentsError {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Label {
+                        Text(verbatim: commentsError)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle")
+                    }
+                    Spacer(minLength: 8)
+                    Button {
+                        Task {
+                            await loadComments(forceRefresh: true)
+                        }
+                    } label: {
+                        Label("重试", systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(isLoadingComments)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+
             if comments.isEmpty {
                 if isLoadingComments {
-                    ForEach(0..<评论卡片布局.预览条数, id: \.self) { 序号 in
-                        评论加载占位卡片(序号: 序号)
+                    评论分栏(双栏: 评论双栏) {
+                        ForEach(0..<评论预览条数, id: \.self) { 序号 in
+                            评论加载占位卡片(序号: 序号)
+                        }
                     }
                 } else {
                     Text("无评论")
@@ -1930,16 +1993,16 @@ struct 作品详情: View {
                         .foregroundStyle(.secondary)
                 }
             } else {
-                ForEach(comments.prefix(评论卡片布局.预览条数)) { comment in
-                    评论卡片(评论: comment, 预先布局完整正文: false)
+                评论分栏(双栏: 评论双栏) {
+                    ForEach(comments.prefix(评论预览条数)) { comment in
+                        评论卡片(评论: comment, 预先布局完整正文: false)
+                    }
                 }
 
                 if hasMoreComments {
-                    上拉查看全部评论提示(
-                        剩余条数: comments.count - 评论卡片布局.预览条数,
-                        拖动距离: moreCommentsPullDistance,
-                        已到阈值: moreCommentsPullIsArmed,
-                        反馈次数: moreCommentsPullFeedback
+                    上拉查看全部评论进度提示(
+                        进度: moreCommentsPull,
+                        剩余条数: max(comments.count - 评论预览条数, 0)
                     ) {
                         showsAllComments = true
                     }
@@ -1950,33 +2013,35 @@ struct 作品详情: View {
     }
 
     private var hasMoreComments: Bool {
-        comments.count > 评论卡片布局.预览条数
+        comments.count > 评论预览条数
     }
 
     private func updateMoreCommentsPull(distance: CGFloat) {
-        moreCommentsPullDistance = min(max(distance, 0), 视觉小说评论入口拖动参数.最大视觉距离)
-        moreCommentsPullIsArmed = distance >= 视觉小说评论入口拖动参数.阈值
-        if moreCommentsPullIsArmed, !moreCommentsPullFeedbackIssued {
-            moreCommentsPullFeedbackIssued = true
-            moreCommentsPullFeedback += 1
+        let pull = moreCommentsPull
+        pull.距离 = min(max(distance, 0), 视觉小说评论入口拖动参数.最大视觉距离)
+        pull.已到阈值 = distance >= 视觉小说评论入口拖动参数.阈值
+        if pull.已到阈值, !pull.反馈已触发 {
+            pull.反馈已触发 = true
+            pull.反馈次数 += 1
         }
     }
 
     /// 返回 true 表示要打开全部评论，由修饰器在回弹归位后打开。
     private func finishMoreCommentsPull() -> Bool {
-        if moreCommentsPullIsArmed {
-            if !moreCommentsPullFeedbackIssued {
-                moreCommentsPullFeedbackIssued = true
-                moreCommentsPullFeedback += 1
+        let pull = moreCommentsPull
+        if pull.已到阈值 {
+            if !pull.反馈已触发 {
+                pull.反馈已触发 = true
+                pull.反馈次数 += 1
             }
-            moreCommentsPullDistance = 视觉小说评论入口拖动参数.阈值
+            pull.距离 = 视觉小说评论入口拖动参数.阈值
             return true
         }
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-            moreCommentsPullDistance = 0
-            moreCommentsPullIsArmed = false
+            pull.距离 = 0
+            pull.已到阈值 = false
         }
-        moreCommentsPullFeedbackIssued = false
+        pull.反馈已触发 = false
         return false
     }
 
@@ -2035,7 +2100,6 @@ private struct 作品简介页面: View {
                     .padding()
             }
             .navigationTitle("简介")
-            .仅顶部可下拉关闭()
             .平台柔和滚动边缘(for: .top)
             .平台内联导航标题()
             .toolbar {
@@ -2066,9 +2130,9 @@ private struct 作品全部标签页面: View {
 
     @Environment(\.详情内容限制方式覆盖)
     private var contentRestrictionMethodOverride
-    @AppStorage("contentFilterEnabled") private var contentFilterEnabled = false
-    @AppStorage("filterMode") private var filterMode: 内容过滤模式 = .both
-    @AppStorage("contentRestrictionMethod")
+    @AppStorage(App设置键.contentFilterEnabled) private var contentFilterEnabled = false
+    @AppStorage(App设置键.filterMode) private var filterMode: 内容过滤模式 = .both
+    @AppStorage(App设置键.contentRestrictionMethod)
     private var storedContentRestrictionMethod: 内容限制方式 = .blurred
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -2219,7 +2283,7 @@ private struct 作品评论列表页面: View {
         ScrollView {
             LazyVStack(spacing: 12) {
                 ForEach(评论) { comment in
-                    评论卡片(评论: comment)
+                    评论卡片(评论: comment, 使用背景模糊: false)
                 }
             }
             .padding(16)
@@ -2245,7 +2309,7 @@ private struct 作品更多信息: View {
         var id: String { 职位 }
     }
 
-    @AppStorage("staffNameLang") private var staffNameLang: 制作人员语言 = .romaji
+    @AppStorage(App设置键.staffNameLang) private var staffNameLang: 制作人员语言 = .romaji
     let detail: 作品详细信息
     /// 详情页的评分独占一行、没有位置显示放送状态时，在这里显示。
     var 显示状态 = false
@@ -2303,7 +2367,6 @@ private struct 作品更多信息: View {
                 externalLinksSection
             }
             .平台分组列表样式()
-            .仅顶部可下拉关闭()
             .navigationTitle("更多信息")
             .平台柔和滚动边缘(for: .top)
             .平台内联导航标题()

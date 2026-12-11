@@ -9,11 +9,21 @@
 /* Begin PBXBuildFile section */
 		5A1C0E0330F0000000000001 /* Siglus in Frameworks */ = {isa = PBXBuildFile; productRef = 5A1C0E0230F0000000000001 /* Siglus */; };
 		5A1C0E0630F0000000000001 /* KiriKiri in Frameworks */ = {isa = PBXBuildFile; productRef = 5A1C0E0530F0000000000001 /* KiriKiri */; };
-		7CE829D33011C85800E2390F /* StoreKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7CE829D23011C85800E2390F /* StoreKit.framework */; };
+		5A1C0E0830F0000000000001 /* PaperVNMPEG in Frameworks */ = {isa = PBXBuildFile; productRef = 5A1C0E0730F0000000000001 /* PaperVNMPEG */; };
+		5B1D0E0F30F1000000000001 /* PaperVNWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5B1D0E0130F1000000000001 /* PaperVNWidgets.appex */; platformFilter = ios; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		7CE829D33011C85800E2390F /* StoreKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7CE829D23011C85800E2390F /* StoreKit.framework */; platformFilter = ios; };
 		7CE829D63011C85800E2390F /* ZIPFoundation in Frameworks */ = {isa = PBXBuildFile; productRef = 7CE829D53011C85800E2390F /* ZIPFoundation */; };
+		A9F1E00330F2000000000001 /* PaperIntelligence in Frameworks */ = {isa = PBXBuildFile; productRef = A9F1E00230F2000000000001 /* PaperIntelligence */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		5B1D0E0C30F1000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 7CBDCC2A2F5D45DC00652C1F /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5B1D0E0530F1000000000001;
+			remoteInfo = PaperVNWidgets;
+		};
 		7CBDCC402F5D45DD00652C1F /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 7CBDCC2A2F5D45DC00652C1F /* Project object */;
@@ -30,7 +40,22 @@
 		};
 /* End PBXContainerItemProxy section */
 
+/* Begin PBXCopyFilesBuildPhase section */
+		5B1D0E0E30F1000000000001 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				5B1D0E0F30F1000000000001 /* PaperVNWidgets.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
+		5B1D0E0130F1000000000001 /* PaperVNWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = PaperVNWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		7CBDCC322F5D45DC00652C1F /* PaperVN.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PaperVN.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		7CBDCC3F2F5D45DD00652C1F /* PaperVNTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PaperVNTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		7CBDCC492F5D45DD00652C1F /* PaperVNUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PaperVNUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -39,6 +64,28 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		5B1D0E0430F1000000000001 /* Exceptions for "PaperVNWidgets" folder in "PaperVNWidgets" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 5B1D0E0530F1000000000001 /* PaperVNWidgets */;
+		};
+		6C0C000230F3000000000001 /* Exceptions for "Localizations" folder in "PaperVN" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				PaperVNWidgets/Localizable.xcstrings,
+				README.md,
+			);
+			target = 7CBDCC312F5D45DC00652C1F /* PaperVN */;
+		};
+		6C0C000330F3000000000001 /* Exceptions for "Localizations" folder in "PaperVNWidgets" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				PaperVNWidgets/Localizable.xcstrings,
+			);
+			target = 5B1D0E0530F1000000000001 /* PaperVNWidgets */;
+		};
 		7CE829D73011C85800E2390F /* Exceptions for "PaperVN" folder in "PaperVN" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
@@ -49,6 +96,28 @@
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
+		5B1D0E0230F1000000000001 /* PaperVNWidgets */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				5B1D0E0430F1000000000001 /* Exceptions for "PaperVNWidgets" folder in "PaperVNWidgets" target */,
+			);
+			path = PaperVNWidgets;
+			sourceTree = "<group>";
+		};
+		5B1D0E0330F1000000000001 /* PaperVNWidgetShared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = PaperVNWidgetShared;
+			sourceTree = "<group>";
+		};
+		6C0C000130F3000000000001 /* Localizations */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				6C0C000230F3000000000001 /* Exceptions for "Localizations" folder in "PaperVN" target */,
+				6C0C000330F3000000000001 /* Exceptions for "Localizations" folder in "PaperVNWidgets" target */,
+			);
+			path = Localizations;
+			sourceTree = "<group>";
+		};
 		7CBDCC342F5D45DC00652C1F /* PaperVN */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
@@ -70,6 +139,13 @@
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
+		5B1D0E0730F1000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		7CBDCC2F2F5D45DC00652C1F /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -78,6 +154,8 @@
 				7CE829D63011C85800E2390F /* ZIPFoundation in Frameworks */,
 				5A1C0E0330F0000000000001 /* Siglus in Frameworks */,
 				5A1C0E0630F0000000000001 /* KiriKiri in Frameworks */,
+				5A1C0E0830F0000000000001 /* PaperVNMPEG in Frameworks */,
+				A9F1E00330F2000000000001 /* PaperIntelligence in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -102,7 +180,10 @@
 			isa = PBXGroup;
 			children = (
 				C0DE00022F00000000000001 /* Config */,
+				6C0C000130F3000000000001 /* Localizations */,
 				7CBDCC342F5D45DC00652C1F /* PaperVN */,
+				5B1D0E0330F1000000000001 /* PaperVNWidgetShared */,
+				5B1D0E0230F1000000000001 /* PaperVNWidgets */,
 				7CBDCC422F5D45DD00652C1F /* PaperVNTests */,
 				7CBDCC4C2F5D45DD00652C1F /* PaperVNUITests */,
 				7CE829D13011C85800E2390F /* Frameworks */,
@@ -116,6 +197,7 @@
 				7CBDCC322F5D45DC00652C1F /* PaperVN.app */,
 				7CBDCC3F2F5D45DD00652C1F /* PaperVNTests.xctest */,
 				7CBDCC492F5D45DD00652C1F /* PaperVNUITests.xctest */,
+				5B1D0E0130F1000000000001 /* PaperVNWidgets.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -139,6 +221,29 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		5B1D0E0530F1000000000001 /* PaperVNWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5B1D0E0930F1000000000001 /* Build configuration list for PBXNativeTarget "PaperVNWidgets" */;
+			buildPhases = (
+				5B1D0E0630F1000000000001 /* Sources */,
+				5B1D0E0730F1000000000001 /* Frameworks */,
+				5B1D0E0830F1000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				5B1D0E0230F1000000000001 /* PaperVNWidgets */,
+				5B1D0E0330F1000000000001 /* PaperVNWidgetShared */,
+			);
+			name = PaperVNWidgets;
+			packageProductDependencies = (
+			);
+			productName = PaperVNWidgets;
+			productReference = 5B1D0E0130F1000000000001 /* PaperVNWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 		7CBDCC312F5D45DC00652C1F /* PaperVN */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 7CBDCC532F5D45DD00652C1F /* Build configuration list for PBXNativeTarget "PaperVN" */;
@@ -146,12 +251,16 @@
 				7CBDCC2E2F5D45DC00652C1F /* Sources */,
 				7CBDCC2F2F5D45DC00652C1F /* Frameworks */,
 				7CBDCC302F5D45DC00652C1F /* Resources */,
+				5B1D0E0E30F1000000000001 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				5B1D0E0D30F1000000000001 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
+				5B1D0E0330F1000000000001 /* PaperVNWidgetShared */,
+				6C0C000130F3000000000001 /* Localizations */,
 				7CBDCC342F5D45DC00652C1F /* PaperVN */,
 			);
 			name = PaperVN;
@@ -159,6 +268,8 @@
 				7CE829D53011C85800E2390F /* ZIPFoundation */,
 				5A1C0E0230F0000000000001 /* Siglus */,
 				5A1C0E0530F0000000000001 /* KiriKiri */,
+				5A1C0E0730F0000000000001 /* PaperVNMPEG */,
+				A9F1E00230F2000000000001 /* PaperIntelligence */,
 			);
 			productName = PaperVN;
 			productReference = 7CBDCC322F5D45DC00652C1F /* PaperVN.app */;
@@ -218,8 +329,11 @@
 			attributes = {
 				BuildIndependentTargetsInParallel = 1;
 				LastSwiftUpdateCheck = 2640;
-				LastUpgradeCheck = 2710;
+				LastUpgradeCheck = 2720;
 				TargetAttributes = {
+					5B1D0E0530F1000000000001 = {
+						CreatedOnToolsVersion = 26.4;
+					};
 					7CBDCC312F5D45DC00652C1F = {
 						CreatedOnToolsVersion = 26.4;
 						SystemCapabilities = {
@@ -260,6 +374,7 @@
 				7CE829D43011C85800E2390F /* XCLocalSwiftPackageReference "Dependencies/ZIPFoundation" */,
 				5A1C0E0130F0000000000001 /* XCLocalSwiftPackageReference "Dependencies/Siglus" */,
 				5A1C0E0430F0000000000001 /* XCLocalSwiftPackageReference "Dependencies/KiriKiri" */,
+				A9F1E00130F2000000000001 /* XCLocalSwiftPackageReference "Packages/Paper Intelligence" */,
 			);
 			preferredProjectObjectVersion = 77;
 			projectDirPath = "";
@@ -268,11 +383,19 @@
 				7CBDCC312F5D45DC00652C1F /* PaperVN */,
 				7CBDCC3E2F5D45DD00652C1F /* PaperVNTests */,
 				7CBDCC482F5D45DD00652C1F /* PaperVNUITests */,
+				5B1D0E0530F1000000000001 /* PaperVNWidgets */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		5B1D0E0830F1000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		7CBDCC302F5D45DC00652C1F /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -297,6 +420,13 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		5B1D0E0630F1000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		7CBDCC2E2F5D45DC00652C1F /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -321,6 +451,12 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		5B1D0E0D30F1000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			platformFilter = ios;
+			target = 5B1D0E0530F1000000000001 /* PaperVNWidgets */;
+			targetProxy = 5B1D0E0C30F1000000000001 /* PBXContainerItemProxy */;
+		};
 		7CBDCC412F5D45DD00652C1F /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 7CBDCC312F5D45DC00652C1F /* PaperVN */;
@@ -334,6 +470,66 @@
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
+		5B1D0E0A30F1000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = PaperVNWidgets/PaperVNWidgets.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 4;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = Y3UG3Y8W6N;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = PaperVNWidgets/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = PaperVN;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 2.3.2;
+				PRODUCT_BUNDLE_IDENTIFIER = com.jizpaper.PaperVN.Widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				REGISTER_APP_GROUPS = YES;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		5B1D0E0B30F1000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = PaperVNWidgets/PaperVNWidgets.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 4;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = Y3UG3Y8W6N;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = PaperVNWidgets/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = PaperVN;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 2.3.2;
+				PRODUCT_BUNDLE_IDENTIFIER = com.jizpaper.PaperVN.Widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				REGISTER_APP_GROUPS = YES;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 		7CBDCC512F5D45DD00652C1F /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -466,18 +662,42 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = NO;
 				CODE_SIGN_ENTITLEMENTS = PaperVN/PaperVN.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = "PaperVN/PaperVN-macOS.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 4;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = Y3UG3Y8W6N;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_RESOURCE_ACCESS_PHOTO_LIBRARY = YES;
+				"EXCLUDED_ARCHS[sdk=macosx*]" = x86_64;
 				EXCLUDED_SOURCE_FILE_NAMES = PaperVN.storekit;
+				"EXCLUDED_SOURCE_FILE_NAMES[sdk=iphoneos*]" = (
+					PaperVN.storekit,
+					"*/PaperVN/Mac界面/*",
+					"*/PaperVN/Mac界面/*/*",
+				);
+				"EXCLUDED_SOURCE_FILE_NAMES[sdk=iphonesimulator*]" = (
+					PaperVN.storekit,
+					"*/PaperVN/Mac界面/*",
+					"*/PaperVN/Mac界面/*/*",
+				);
+				"EXCLUDED_SOURCE_FILE_NAMES[sdk=macosx*]" = (
+					PaperVN.storekit,
+					"*/PaperVN/主界面/*",
+					"*/PaperVN/主界面/*/*",
+					"*/PaperVN/iOS界面基础/*",
+					"*/PaperVN/iOS界面基础/*/*",
+					"*/PaperVN/展开表单/*",
+					"*/PaperVN/详细页面/*",
+					"*/PaperVN/PaperVNApp.swift",
+					"*/PaperVN/预览/*",
+				);
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = PaperVN/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = PaperVN;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.entertainment";
-				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "用于将视觉小说封面、角色图片和屏幕截图保存到照片。";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "用于连接本地网络中的PotatoVN同步服务器，读取游玩时长。";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "用于将视觉小说封面、角色图像和截屏保存到“照片”。";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -490,13 +710,15 @@
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
-				MARKETING_VERSION = 2.2.0;
+				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 2.3.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.jizpaper.PaperVN;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
 				SDKROOT = iphoneos;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
 				SUPPORTS_MACCATALYST = NO;
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
@@ -517,18 +739,42 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = NO;
 				CODE_SIGN_ENTITLEMENTS = PaperVN/PaperVN.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = "PaperVN/PaperVN-macOS.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 4;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = Y3UG3Y8W6N;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_RESOURCE_ACCESS_PHOTO_LIBRARY = YES;
+				"EXCLUDED_ARCHS[sdk=macosx*]" = x86_64;
 				EXCLUDED_SOURCE_FILE_NAMES = PaperVN.storekit;
+				"EXCLUDED_SOURCE_FILE_NAMES[sdk=iphoneos*]" = (
+					PaperVN.storekit,
+					"*/PaperVN/Mac界面/*",
+					"*/PaperVN/Mac界面/*/*",
+				);
+				"EXCLUDED_SOURCE_FILE_NAMES[sdk=iphonesimulator*]" = (
+					PaperVN.storekit,
+					"*/PaperVN/Mac界面/*",
+					"*/PaperVN/Mac界面/*/*",
+				);
+				"EXCLUDED_SOURCE_FILE_NAMES[sdk=macosx*]" = (
+					PaperVN.storekit,
+					"*/PaperVN/主界面/*",
+					"*/PaperVN/主界面/*/*",
+					"*/PaperVN/iOS界面基础/*",
+					"*/PaperVN/iOS界面基础/*/*",
+					"*/PaperVN/展开表单/*",
+					"*/PaperVN/详细页面/*",
+					"*/PaperVN/PaperVNApp.swift",
+					"*/PaperVN/预览/*",
+				);
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = PaperVN/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = PaperVN;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.entertainment";
-				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "用于将视觉小说封面、角色图片和屏幕截图保存到照片。";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "用于连接本地网络中的PotatoVN同步服务器，读取游玩时长。";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "用于将视觉小说封面、角色图像和截屏保存到“照片”。";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -541,13 +787,15 @@
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
-				MARKETING_VERSION = 2.2.0;
+				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 2.3.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.jizpaper.PaperVN;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
 				SDKROOT = iphoneos;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
 				SUPPORTS_MACCATALYST = NO;
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
@@ -569,7 +817,7 @@
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = Y3UG3Y8W6N;
 				GENERATE_INFOPLIST_FILE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.jizpaper.PaperVNTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -618,7 +866,7 @@
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = Y3UG3Y8W6N;
 				GENERATE_INFOPLIST_FILE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.jizpaper.PaperVNUITests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -661,6 +909,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		5B1D0E0930F1000000000001 /* Build configuration list for PBXNativeTarget "PaperVNWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5B1D0E0A30F1000000000001 /* Debug */,
+				5B1D0E0B30F1000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		7CBDCC2D2F5D45DC00652C1F /* Build configuration list for PBXProject "PaperVN" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -712,6 +969,10 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Dependencies/ZIPFoundation;
 		};
+		A9F1E00130F2000000000001 /* XCLocalSwiftPackageReference "Packages/Paper Intelligence" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = "Packages/Paper Intelligence";
+		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -725,10 +986,20 @@
 			package = 5A1C0E0430F0000000000001 /* XCLocalSwiftPackageReference "Dependencies/KiriKiri" */;
 			productName = KiriKiri;
 		};
+		5A1C0E0730F0000000000001 /* PaperVNMPEG */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5A1C0E0430F0000000000001 /* XCLocalSwiftPackageReference "Dependencies/KiriKiri" */;
+			productName = PaperVNMPEG;
+		};
 		7CE829D53011C85800E2390F /* ZIPFoundation */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 7CE829D43011C85800E2390F /* XCLocalSwiftPackageReference "Dependencies/ZIPFoundation" */;
 			productName = ZIPFoundation;
+		};
+		A9F1E00230F2000000000001 /* PaperIntelligence */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A9F1E00130F2000000000001 /* XCLocalSwiftPackageReference "Packages/Paper Intelligence" */;
+			productName = PaperIntelligence;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

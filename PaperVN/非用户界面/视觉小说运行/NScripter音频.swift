@@ -1,5 +1,7 @@
 import AVFoundation
+#if canImport(KiriKiri)
 import KiriKiri
+#endif
 import OSLog
 
 /// NScripter 的声音：背景音乐一路、效果音（wave）一路、dwave 按声道编号多路。
@@ -14,7 +16,9 @@ final class NScripter音频 {
     private var 效果音: AVAudioPlayer?
     private var 声道: [Int: AVAudioPlayer] = [:]
     private var 已提示的格式: Set<String> = []
+    #if os(iOS)
     private var 原来的类别: AVAudioSession.Category?
+    #endif
 
     private(set) var 背景音乐文件: String?
     private(set) var 背景音乐循环 = false
@@ -32,15 +36,19 @@ final class NScripter音频 {
     }
 
     func 激活() {
+        #if os(iOS)
         let session = AVAudioSession.sharedInstance()
         原来的类别 = session.category
         try? session.setCategory(.playback, mode: .default)
         try? session.setActive(true)
+        #endif
     }
 
     func 停用() {
         全部停止()
+        #if os(iOS)
         if let 原来的类别 { try? AVAudioSession.sharedInstance().setCategory(原来的类别) }
+        #endif
     }
 
     func 暂停(_ paused: Bool) {
@@ -156,6 +164,10 @@ final class NScripter音频 {
 nonisolated enum NScripterOgg {
     /// Ogg Vorbis → 16 位 PCM 的 WAV
     static func 解码成WAV(_ data: Data) -> Data? {
+        #if !canImport(KiriKiri)
+        // Ogg Vorbis 解码器在 KiriKiriCore 里，这个平台还没有
+        return nil
+        #else
         let copy = UnsafeMutableRawPointer.allocate(byteCount: data.count, alignment: 1)
         defer { copy.deallocate() }
         data.copyBytes(to: copy.assumingMemoryBound(to: UInt8.self), count: data.count)
@@ -195,5 +207,6 @@ nonisolated enum NScripterOgg {
         patch(4, wave.count - 8)
         patch(40, written)
         return wave
+        #endif
     }
 }

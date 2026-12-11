@@ -126,7 +126,7 @@ enum 系列补全 {
                     加入时间: nil
                 )
                 entry.状态 = .planning
-                entry.封面地址 = node.mainPicture?.large ?? node.mainPicture?.medium
+                entry.封面地址 = 作品封面.选择([node.mainPicture?.large, node.mainPicture?.medium], malID: node.id, 类型: nodeType)
                 entry.日文标题 = native
                 entry.多语言标题 = 作品多语言标题.生成(
                     原名: native,

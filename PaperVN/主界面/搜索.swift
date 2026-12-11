@@ -3,934 +3,6 @@ import Foundation
 import SwiftUI
 import UIKit
 
-private func 搜索自动重试<T>(
-    operation: () async throws -> T
-) async throws -> T {
-    let maximumRetries = 3
-    var lastError: Error = URLError(.unknown)
-
-    for retryCount in 0...maximumRetries {
-        do {
-            return try await operation()
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            lastError = error
-            guard retryCount < maximumRetries else { break }
-            try await Task.sleep(
-                nanoseconds: UInt64(retryCount + 1) * 300_000_000
-            )
-        }
-    }
-    throw lastError
-}
-
-@MainActor
-final class 搜索结果提交门: ObservableObject {
-    private var earliestCommitUptimeNanoseconds: UInt64 = 0
-
-    var 正在阻止提交: Bool {
-        DispatchTime.now().uptimeNanoseconds
-            < earliestCommitUptimeNanoseconds
-    }
-
-    func 延迟提交(纳秒: UInt64) {
-        let now = DispatchTime.now().uptimeNanoseconds
-        earliestCommitUptimeNanoseconds = max(
-            earliestCommitUptimeNanoseconds,
-            now &+ 纳秒
-        )
-    }
-
-    func 等待允许提交() async throws {
-        while true {
-            let now = DispatchTime.now().uptimeNanoseconds
-            guard now < earliestCommitUptimeNanoseconds else { return }
-            try await Task.sleep(
-                nanoseconds: earliestCommitUptimeNanoseconds - now
-            )
-        }
-    }
-}
-
-@MainActor
-final class 搜索视图模型: ObservableObject {
-    enum 页面状态: Equatable {
-        case idle
-        case loading
-        case loaded
-        case empty
-        case failed(String)
-    }
-
-    @Published private(set) var 视觉小说结果: [视觉小说搜索结果] = []
-    @Published private(set) var 角色结果: [角色搜索结果] = []
-    private(set) var 当前范围: 搜索范围 = .visualNovel
-    @Published private(set) var 视觉小说状态: 页面状态 = .idle
-    @Published private(set) var 角色状态: 页面状态 = .idle
-
-    var 状态: 页面状态 {
-        当前页面状态(for: 当前范围)
-    }
-
-    var 正在加载下一页: Bool {
-        是否正在加载下一页(for: 当前范围)
-    }
-
-    var 下一页错误: String? {
-        加载下一页错误(for: 当前范围)
-    }
-
-    var 还有更多: Bool {
-        是否还有更多(for: 当前范围)
-    }
-
-    private let service: any VNDB搜索服务协议
-    private let resultCommitGate: 搜索结果提交门
-    private let debounceNanoseconds: UInt64
-    private let pageSize: Int
-    private var 视觉小说搜索任务: Task<Void, Never>?
-    private var 角色搜索任务: Task<Void, Never>?
-    private var 视觉小说延迟加载任务: Task<Void, Never>?
-    private var 角色延迟加载任务: Task<Void, Never>?
-    private var 视觉小说分页任务: Task<Void, Never>?
-    private var 角色分页任务: Task<Void, Never>?
-    private var 视觉小说请求代次 = 0
-    private var 角色请求代次 = 0
-    private var 视觉小说当前页 = 0
-    private var 角色当前页 = 0
-    @Published private var 视觉小说还有更多 = false
-    @Published private var 角色还有更多 = false
-    @Published private var 视觉小说正在加载下一页 = false
-    @Published private var 角色正在加载下一页 = false
-    @Published private var 视觉小说下一页错误: String?
-    @Published private var 角色下一页错误: String?
-    @Published private(set) var 分页加载代次 = 0
-    private var 视觉小说等待开始 = false
-    private var 角色等待开始 = false
-    private var currentVisualNovelQuery = ""
-    private var currentVisualNovelFilters = 视觉小说搜索筛选()
-    private var currentVisualNovelSort: 视觉小说搜索排序 = .released
-    private var currentVisualNovelSortDescending = true
-    private var allowsEmptyVisualNovelSearch = false
-    private var currentCharacterQuery = ""
-    private var currentCharacterFilters = 搜索扩展筛选()
-    private var currentCharacterSort: 搜索扩展排序 = .added
-    private var currentCharacterSortDescending = true
-    private var allowsEmptyCharacterSearch = false
-
-    init(
-        service: (any VNDB搜索服务协议)? = nil,
-        resultCommitGate: 搜索结果提交门? = nil,
-        debounceNanoseconds: UInt64 = 400_000_000,
-        pageSize: Int = 平台列表分页.每页
-    ) {
-        self.service = service ?? VNDB服务.shared
-        self.resultCommitGate = resultCommitGate ?? 搜索结果提交门()
-        self.debounceNanoseconds = debounceNanoseconds
-        self.pageSize = min(max(pageSize, 1), 100)
-    }
-
-    deinit {
-        视觉小说搜索任务?.cancel()
-        角色搜索任务?.cancel()
-        视觉小说延迟加载任务?.cancel()
-        角色延迟加载任务?.cancel()
-        视觉小说分页任务?.cancel()
-        角色分页任务?.cancel()
-    }
-
-    func 更新搜索(
-        关键词: String,
-        范围: 搜索范围,
-        筛选: 视觉小说搜索筛选,
-        排序: 视觉小说搜索排序 = .released,
-        扩展筛选: 搜索扩展筛选 = .init(),
-        扩展排序: 搜索扩展排序 = .added,
-        扩展降序: Bool? = nil,
-        降序: Bool? = nil,
-        允许空搜索: Bool = false,
-        立即: Bool = false
-    ) {
-        let query = 关键词.trimmingCharacters(in: .whitespacesAndNewlines)
-        let descending = 降序 ?? 排序.defaultIsDescending
-        let characterDescending = 扩展降序 ?? 扩展排序.defaultIsDescending
-        if 当前范围 != 范围 {
-            当前范围 = 范围
-        }
-
-        switch 范围 {
-        case .visualNovel:
-            let changed = query != currentVisualNovelQuery
-                || 筛选 != currentVisualNovelFilters
-                || 排序 != currentVisualNovelSort
-                || descending != currentVisualNovelSortDescending
-                || 允许空搜索 != allowsEmptyVisualNovelSearch
-            currentVisualNovelQuery = query
-            currentVisualNovelFilters = 筛选
-            currentVisualNovelSort = 排序
-            currentVisualNovelSortDescending = descending
-            allowsEmptyVisualNovelSearch = 允许空搜索
-            let canSearch = 允许空搜索 || !query.isEmpty || !筛选.isEmpty
-            guard canSearch else {
-                重置视觉小说搜索()
-                return
-            }
-            if changed || (立即 && (视觉小说等待开始 || 视觉小说状态 == .idle)) {
-                安排视觉小说首页(立即: 立即)
-            }
-        case .character:
-            let changed = query != currentCharacterQuery
-                || 扩展筛选 != currentCharacterFilters
-                || 扩展排序 != currentCharacterSort
-                || characterDescending != currentCharacterSortDescending
-                || 允许空搜索 != allowsEmptyCharacterSearch
-            currentCharacterQuery = query
-            currentCharacterFilters = 扩展筛选
-            currentCharacterSort = 扩展排序
-            currentCharacterSortDescending = characterDescending
-            allowsEmptyCharacterSearch = 允许空搜索
-            let canSearch = 允许空搜索 || !query.isEmpty
-            guard canSearch else {
-                重置角色搜索()
-                return
-            }
-            if changed || (立即 && (角色等待开始 || 角色状态 == .idle)) {
-                安排角色首页(立即: 立即)
-            }
-        default:
-            return
-        }
-    }
-
-    func 切换范围(_ 范围: 搜索范围) {
-        guard 当前范围 != 范围 else { return }
-        当前范围 = 范围
-    }
-
-    func 当前页面状态(for 范围: 搜索范围) -> 页面状态 {
-        switch 范围 {
-        case .visualNovel: return 视觉小说状态
-        case .character: return 角色状态
-        default: return .idle
-        }
-    }
-
-    func 是否正在加载下一页(for 范围: 搜索范围) -> Bool {
-        switch 范围 {
-        case .visualNovel: return 视觉小说正在加载下一页
-        case .character: return 角色正在加载下一页
-        default: return false
-        }
-    }
-
-    func 加载下一页错误(for 范围: 搜索范围) -> String? {
-        switch 范围 {
-        case .visualNovel: return 视觉小说下一页错误
-        case .character: return 角色下一页错误
-        default: return nil
-        }
-    }
-
-    func 是否还有更多(for 范围: 搜索范围) -> Bool {
-        switch 范围 {
-        case .visualNovel: return 视觉小说还有更多
-        case .character: return 角色还有更多
-        default: return false
-        }
-    }
-
-    func 重试() {
-        重试(范围: 当前范围)
-    }
-
-    func 重试(范围: 搜索范围) {
-        当前范围 = 范围
-        switch 范围 {
-        case .visualNovel:
-            guard allowsEmptyVisualNovelSearch
-                || !currentVisualNovelQuery.isEmpty
-                || !currentVisualNovelFilters.isEmpty else { return }
-            安排视觉小说首页(立即: true)
-        case .character:
-            guard allowsEmptyCharacterSearch || !currentCharacterQuery.isEmpty else { return }
-            安排角色首页(立即: true)
-        default:
-            return
-        }
-    }
-
-    func 加载下一页() {
-        加载下一页(范围: 当前范围)
-    }
-
-    func 加载下一页(范围: 搜索范围) {
-        switch 范围 {
-        case .visualNovel:
-            加载视觉小说下一页()
-        case .character:
-            加载角色下一页()
-        default:
-            return
-        }
-    }
-
-    private func 安排视觉小说首页(立即: Bool) {
-        视觉小说搜索任务?.cancel()
-        视觉小说分页任务?.cancel()
-        视觉小说延迟加载任务?.cancel()
-        视觉小说请求代次 += 1
-        let generation = 视觉小说请求代次
-        let query = currentVisualNovelQuery
-        let filters = currentVisualNovelFilters
-        let sort = currentVisualNovelSort
-        let descending = currentVisualNovelSortDescending
-
-        视觉小说等待开始 = true
-        if resultCommitGate.正在阻止提交 {
-            安排视觉小说延迟加载(generation: generation)
-        } else if 立即 || (视觉小说结果.isEmpty && 视觉小说状态 != .loading) {
-            视觉小说状态 = .loading
-        }
-
-        视觉小说搜索任务 = Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await 等待防抖(立即: 立即)
-                try Task.checkCancellation()
-                guard generation == 视觉小说请求代次 else { return }
-
-                视觉小说等待开始 = false
-                if resultCommitGate.正在阻止提交 {
-                    安排视觉小说延迟加载(generation: generation)
-                } else {
-                    准备视觉小说首页加载()
-                }
-
-                let response = try await 搜索自动重试 {
-                    try await service.搜索视觉小说(
-                        关键词: query,
-                        筛选: filters,
-                        排序: sort,
-                        降序: descending,
-                        页码: 1,
-                        每页: pageSize
-                    )
-                }
-                try await resultCommitGate.等待允许提交()
-                try Task.checkCancellation()
-                guard generation == 视觉小说请求代次 else { return }
-
-                视觉小说延迟加载任务?.cancel()
-                视觉小说结果 = response.results
-                视觉小说当前页 = 1
-                视觉小说还有更多 = response.more
-                视觉小说状态 = response.results.isEmpty ? .empty : .loaded
-            } catch is CancellationError {
-                return
-            } catch {
-                let message = error.localizedDescription
-                do {
-                    try await resultCommitGate.等待允许提交()
-                } catch {
-                    return
-                }
-                guard generation == 视觉小说请求代次 else { return }
-                视觉小说延迟加载任务?.cancel()
-                视觉小说状态 = .failed(message)
-            }
-        }
-    }
-
-    private func 安排角色首页(立即: Bool) {
-        角色搜索任务?.cancel()
-        角色分页任务?.cancel()
-        角色延迟加载任务?.cancel()
-        角色请求代次 += 1
-        let generation = 角色请求代次
-        let query = currentCharacterQuery
-        let filters = currentCharacterFilters
-        let sort = currentCharacterSort
-        let descending = currentCharacterSortDescending
-
-        角色等待开始 = true
-        if resultCommitGate.正在阻止提交 {
-            安排角色延迟加载(generation: generation)
-        } else if 立即 || (角色结果.isEmpty && 角色状态 != .loading) {
-            角色状态 = .loading
-        }
-
-        角色搜索任务 = Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await 等待防抖(立即: 立即)
-                try Task.checkCancellation()
-                guard generation == 角色请求代次 else { return }
-
-                角色等待开始 = false
-                if resultCommitGate.正在阻止提交 {
-                    安排角色延迟加载(generation: generation)
-                } else {
-                    准备角色首页加载()
-                }
-
-                let response = try await 搜索自动重试 {
-                    try await service.搜索角色(
-                        关键词: query,
-                        筛选: filters,
-                        排序: sort,
-                        降序: descending,
-                        页码: 1,
-                        每页: pageSize
-                    )
-                }
-                try await resultCommitGate.等待允许提交()
-                try Task.checkCancellation()
-                guard generation == 角色请求代次 else { return }
-
-                角色延迟加载任务?.cancel()
-                角色结果 = response.results
-                角色当前页 = 1
-                角色还有更多 = response.more
-                角色状态 = 角色结果.isEmpty ? .empty : .loaded
-            } catch is CancellationError {
-                return
-            } catch {
-                let message = error.localizedDescription
-                do {
-                    try await resultCommitGate.等待允许提交()
-                } catch {
-                    return
-                }
-                guard generation == 角色请求代次 else { return }
-                角色延迟加载任务?.cancel()
-                角色状态 = .failed(message)
-            }
-        }
-    }
-
-    private func 安排视觉小说延迟加载(generation: Int) {
-        视觉小说延迟加载任务?.cancel()
-        视觉小说延迟加载任务 = Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await resultCommitGate.等待允许提交()
-                try Task.checkCancellation()
-                guard generation == 视觉小说请求代次 else { return }
-                准备视觉小说首页加载()
-            } catch {
-                return
-            }
-        }
-    }
-
-    private func 安排角色延迟加载(generation: Int) {
-        角色延迟加载任务?.cancel()
-        角色延迟加载任务 = Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await resultCommitGate.等待允许提交()
-                try Task.checkCancellation()
-                guard generation == 角色请求代次 else { return }
-                准备角色首页加载()
-            } catch {
-                return
-            }
-        }
-    }
-
-    private func 准备视觉小说首页加载() {
-        视觉小说结果 = []
-        视觉小说当前页 = 0
-        视觉小说还有更多 = false
-        视觉小说正在加载下一页 = false
-        视觉小说下一页错误 = nil
-        视觉小说状态 = .loading
-    }
-
-    private func 准备角色首页加载() {
-        角色结果 = []
-        角色当前页 = 0
-        角色还有更多 = false
-        角色正在加载下一页 = false
-        角色下一页错误 = nil
-        角色状态 = .loading
-    }
-
-    private func 等待防抖(立即: Bool) async throws {
-        if !立即, debounceNanoseconds > 0 {
-            try await Task.sleep(nanoseconds: debounceNanoseconds)
-        }
-    }
-
-    private func 重置视觉小说搜索() {
-        视觉小说搜索任务?.cancel()
-        视觉小说分页任务?.cancel()
-        视觉小说延迟加载任务?.cancel()
-        视觉小说请求代次 += 1
-        视觉小说结果 = []
-        视觉小说当前页 = 0
-        视觉小说还有更多 = false
-        视觉小说正在加载下一页 = false
-        视觉小说下一页错误 = nil
-        视觉小说等待开始 = false
-        视觉小说状态 = .idle
-    }
-
-    private func 重置角色搜索() {
-        角色搜索任务?.cancel()
-        角色分页任务?.cancel()
-        角色延迟加载任务?.cancel()
-        角色请求代次 += 1
-        角色结果 = []
-        角色当前页 = 0
-        角色还有更多 = false
-        角色正在加载下一页 = false
-        角色下一页错误 = nil
-        角色等待开始 = false
-        角色状态 = .idle
-    }
-
-    private func 加载视觉小说下一页() {
-        guard 视觉小说状态 == .loaded,
-              视觉小说还有更多,
-              !视觉小说正在加载下一页,
-              allowsEmptyVisualNovelSearch
-                || !currentVisualNovelQuery.isEmpty
-                || !currentVisualNovelFilters.isEmpty
-        else { return }
-
-        视觉小说正在加载下一页 = true
-        视觉小说下一页错误 = nil
-        分页加载代次 += 1
-        let generation = 视觉小说请求代次
-        let page = 视觉小说当前页 + 1
-        let query = currentVisualNovelQuery
-        let filters = currentVisualNovelFilters
-        let sort = currentVisualNovelSort
-        let descending = currentVisualNovelSortDescending
-
-        视觉小说分页任务 = Task { [weak self] in
-            guard let self else { return }
-            do {
-                let response = try await 搜索自动重试 {
-                    try await service.搜索视觉小说(
-                        关键词: query,
-                        筛选: filters,
-                        排序: sort,
-                        降序: descending,
-                        页码: page,
-                        每页: pageSize
-                    )
-                }
-                try Task.checkCancellation()
-                guard generation == 视觉小说请求代次 else { return }
-
-                视觉小说结果 = 合并去重(视觉小说结果, response.results)
-                视觉小说当前页 = page
-                视觉小说还有更多 = response.more
-                视觉小说正在加载下一页 = false
-                视觉小说下一页错误 = nil
-            } catch is CancellationError {
-                return
-            } catch {
-                guard generation == 视觉小说请求代次 else { return }
-                视觉小说下一页错误 = error.localizedDescription
-                视觉小说正在加载下一页 = false
-            }
-        }
-    }
-
-    private func 加载角色下一页() {
-        guard 角色状态 == .loaded,
-              角色还有更多,
-              !角色正在加载下一页,
-              allowsEmptyCharacterSearch || !currentCharacterQuery.isEmpty
-        else { return }
-
-        角色正在加载下一页 = true
-        角色下一页错误 = nil
-        分页加载代次 += 1
-        let generation = 角色请求代次
-        let page = 角色当前页 + 1
-        let query = currentCharacterQuery
-        let filters = currentCharacterFilters
-        let sort = currentCharacterSort
-        let descending = currentCharacterSortDescending
-
-        角色分页任务 = Task { [weak self] in
-            guard let self else { return }
-            do {
-                let response = try await 搜索自动重试 {
-                    try await service.搜索角色(
-                        关键词: query,
-                        筛选: filters,
-                        排序: sort,
-                        降序: descending,
-                        页码: page,
-                        每页: pageSize
-                    )
-                }
-                try Task.checkCancellation()
-                guard generation == 角色请求代次 else { return }
-
-                角色结果 = 合并去重(角色结果, response.results)
-                角色当前页 = page
-                角色还有更多 = response.more
-                角色正在加载下一页 = false
-                角色下一页错误 = nil
-            } catch is CancellationError {
-                return
-            } catch {
-                guard generation == 角色请求代次 else { return }
-                角色下一页错误 = error.localizedDescription
-                角色正在加载下一页 = false
-            }
-        }
-    }
-
-    private func 合并去重<Item: Identifiable>(
-        _ existing: [Item],
-        _ incoming: [Item]
-    ) -> [Item] where Item.ID: Hashable {
-        var seen = Set(existing.map(\.id))
-        return existing + incoming.filter { seen.insert($0.id).inserted }
-    }
-}
-
-@MainActor
-final class 扩展搜索视图模型: ObservableObject {
-    typealias 状态 = 搜索视图模型.页面状态
-
-    @Published private(set) var 发行版本结果: [探索发行版本] = []
-    @Published private(set) var 制作人员结果: [探索制作人员] = []
-    @Published private(set) var 会社结果: [探索会社] = []
-    @Published private(set) var 当前状态: 状态 = .idle
-    @Published private(set) var 正在加载下一页 = false
-    @Published private(set) var 下一页错误: String?
-    @Published private(set) var 还有更多 = false
-    @Published private(set) var 分页加载代次 = 0
-
-    private let service: any VNDB搜索服务协议
-    private let resultCommitGate: 搜索结果提交门
-    private let debounceNanoseconds: UInt64
-    private let pageSize: Int
-    private var searchTask: Task<Void, Never>?
-    private var delayedLoadingTask: Task<Void, Never>?
-    private var pageTask: Task<Void, Never>?
-    private var requestGeneration = 0
-    private var currentPage = 0
-    private var currentQuery = ""
-    private var currentScope: 搜索范围 = .visualNovel
-    private var currentFilters = 搜索扩展筛选()
-    private var currentSort: 搜索扩展排序 = .added
-    private var currentSortDescending = true
-    private var searchWaitingToStart = false
-
-    init(
-        service: (any VNDB搜索服务协议)? = nil,
-        resultCommitGate: 搜索结果提交门? = nil,
-        debounceNanoseconds: UInt64 = 400_000_000,
-        pageSize: Int = 平台列表分页.每页
-    ) {
-        self.service = service ?? VNDB服务.shared
-        self.resultCommitGate = resultCommitGate ?? 搜索结果提交门()
-        self.debounceNanoseconds = debounceNanoseconds
-        self.pageSize = min(max(pageSize, 1), 100)
-    }
-
-    deinit {
-        searchTask?.cancel()
-        delayedLoadingTask?.cancel()
-        pageTask?.cancel()
-    }
-
-    var 结果数量: Int {
-        switch currentScope {
-        case .release: return 发行版本结果.count
-        case .staff: return 制作人员结果.count
-        case .producer: return 会社结果.count
-        default: return 0
-        }
-    }
-
-    func 更新搜索(
-        关键词: String,
-        范围: 搜索范围,
-        筛选: 搜索扩展筛选 = .init(),
-        排序: 搜索扩展排序 = .added,
-        降序: Bool? = nil,
-        立即: Bool = false
-    ) {
-        guard 范围.is扩展搜索范围 else {
-            if currentScope.is扩展搜索范围 {
-                重置()
-            }
-            currentQuery = ""
-            currentScope = 范围
-            return
-        }
-
-        let query = 关键词.trimmingCharacters(in: .whitespacesAndNewlines)
-        let descending = 降序 ?? 排序.defaultIsDescending
-        let changed = query != currentQuery
-            || 范围 != currentScope
-            || 筛选 != currentFilters
-            || 排序 != currentSort
-            || descending != currentSortDescending
-        currentQuery = query
-        currentScope = 范围
-        currentFilters = 筛选
-        currentSort = 排序
-        currentSortDescending = descending
-        guard changed else {
-            if 立即, searchWaitingToStart {
-                安排首页(立即: true)
-            }
-            return
-        }
-
-        安排首页(立即: 立即)
-    }
-
-    func 重试() {
-        安排首页(立即: true)
-    }
-
-    func 加载下一页() {
-        guard 当前状态 == .loaded,
-              还有更多,
-              !正在加载下一页 else { return }
-
-        正在加载下一页 = true
-        下一页错误 = nil
-        分页加载代次 += 1
-        let generation = requestGeneration
-        let page = currentPage + 1
-        let query = currentQuery
-        let scope = currentScope
-        let filters = currentFilters
-        let sort = currentSort
-        let descending = currentSortDescending
-
-        pageTask?.cancel()
-        pageTask = Task { [weak self] in
-            guard let self else { return }
-            do {
-                let response = try await 搜索自动重试 {
-                    try await self.请求(
-                        关键词: query,
-                        范围: scope,
-                        筛选: filters,
-                        排序: sort,
-                        降序: descending,
-                        页码: page
-                    )
-                }
-                try Task.checkCancellation()
-                guard generation == requestGeneration, scope == currentScope else { return }
-                合并(response.results, 范围: scope)
-                currentPage = page
-                还有更多 = response.more
-                正在加载下一页 = false
-            } catch is CancellationError {
-                return
-            } catch {
-                guard generation == requestGeneration else { return }
-                下一页错误 = error.localizedDescription
-                正在加载下一页 = false
-            }
-        }
-    }
-
-    private func 安排首页(立即: Bool) {
-        searchTask?.cancel()
-        delayedLoadingTask?.cancel()
-        pageTask?.cancel()
-        requestGeneration += 1
-        let generation = requestGeneration
-        let query = currentQuery
-        let scope = currentScope
-        let filters = currentFilters
-        let sort = currentSort
-        let descending = currentSortDescending
-
-        searchWaitingToStart = true
-        if resultCommitGate.正在阻止提交 {
-            安排延迟加载(generation: generation, scope: scope)
-        } else if 立即 || (结果数量 == 0 && 当前状态 != .loading) {
-            当前状态 = .loading
-        }
-
-        searchTask = Task { [weak self] in
-            guard let self else { return }
-            do {
-                if !立即, debounceNanoseconds > 0 {
-                    try await Task.sleep(nanoseconds: debounceNanoseconds)
-                }
-                try Task.checkCancellation()
-                guard generation == requestGeneration, scope == currentScope else { return }
-
-                searchWaitingToStart = false
-                if resultCommitGate.正在阻止提交 {
-                    安排延迟加载(generation: generation, scope: scope)
-                } else {
-                    准备首页加载()
-                }
-
-                let response = try await 搜索自动重试 {
-                    try await self.请求(
-                        关键词: query,
-                        范围: scope,
-                        筛选: filters,
-                        排序: sort,
-                        降序: descending,
-                        页码: 1
-                    )
-                }
-                try await resultCommitGate.等待允许提交()
-                try Task.checkCancellation()
-                guard generation == requestGeneration, scope == currentScope else { return }
-                delayedLoadingTask?.cancel()
-                设置结果(response.results, 范围: scope)
-                currentPage = 1
-                还有更多 = response.more
-                当前状态 = 结果数量 == 0 ? .empty : .loaded
-            } catch is CancellationError {
-                return
-            } catch {
-                let message = error.localizedDescription
-                do {
-                    try await resultCommitGate.等待允许提交()
-                } catch {
-                    return
-                }
-                guard generation == requestGeneration else { return }
-                delayedLoadingTask?.cancel()
-                当前状态 = .failed(message)
-            }
-        }
-    }
-
-    private func 安排延迟加载(generation: Int, scope: 搜索范围) {
-        delayedLoadingTask?.cancel()
-        delayedLoadingTask = Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await resultCommitGate.等待允许提交()
-                try Task.checkCancellation()
-                guard generation == requestGeneration,
-                      scope == currentScope else { return }
-                准备首页加载()
-            } catch {
-                return
-            }
-        }
-    }
-
-    private func 准备首页加载() {
-        发行版本结果 = []
-        制作人员结果 = []
-        会社结果 = []
-        当前状态 = .loading
-        正在加载下一页 = false
-        下一页错误 = nil
-        还有更多 = false
-        currentPage = 0
-    }
-
-    private func 请求(
-        关键词: String,
-        范围: 搜索范围,
-        筛选: 搜索扩展筛选,
-        排序: 搜索扩展排序,
-        降序: Bool,
-        页码: Int
-    ) async throws -> 扩展搜索响应 {
-        switch 范围 {
-        case .release:
-            let response = try await service.搜索发行版本(
-                关键词: 关键词, 筛选: 筛选, 排序: 排序, 降序: 降序,
-                页码: 页码, 每页: pageSize
-            )
-            return .init(results: response.results.map(扩展搜索结果.release), more: response.more)
-        case .staff:
-            let response = try await service.搜索制作人员(
-                关键词: 关键词, 筛选: 筛选, 排序: 排序, 降序: 降序,
-                页码: 页码, 每页: pageSize
-            )
-            return .init(results: response.results.map(扩展搜索结果.staff), more: response.more)
-        case .producer:
-            let response = try await service.搜索会社(
-                关键词: 关键词, 筛选: 筛选, 排序: 排序, 降序: 降序,
-                页码: 页码, 每页: pageSize
-            )
-            return .init(results: response.results.map(扩展搜索结果.producer), more: response.more)
-        default:
-            throw VNDB服务错误.无效搜索关键词
-        }
-    }
-
-    private func 设置结果(_ results: [扩展搜索结果], 范围: 搜索范围) {
-        switch 范围 {
-        case .release: 发行版本结果 = results.compactMap { if case let .release(item) = $0 { return item }; return nil }
-        case .staff: 制作人员结果 = results.compactMap { if case let .staff(item) = $0 { return item }; return nil }
-        case .producer: 会社结果 = results.compactMap { if case let .producer(item) = $0 { return item }; return nil }
-        default: break
-        }
-    }
-
-    private func 合并(_ results: [扩展搜索结果], 范围: 搜索范围) {
-        switch 范围 {
-        case .release:
-            let incoming = results.compactMap { if case let .release(item) = $0 { return item }; return nil }
-            发行版本结果 = 合并去重(发行版本结果, incoming)
-        case .staff:
-            let incoming = results.compactMap { if case let .staff(item) = $0 { return item }; return nil }
-            制作人员结果 = 合并去重(制作人员结果, incoming)
-        case .producer:
-            let incoming = results.compactMap { if case let .producer(item) = $0 { return item }; return nil }
-            会社结果 = 合并去重(会社结果, incoming)
-        default: break
-        }
-    }
-
-    private func 合并去重<Item: Identifiable>(
-        _ existing: [Item],
-        _ incoming: [Item]
-    ) -> [Item] where Item.ID: Hashable {
-        var seen = Set(existing.map(\.id))
-        return existing + incoming.filter { seen.insert($0.id).inserted }
-    }
-
-    private func 重置() {
-        searchTask?.cancel()
-        delayedLoadingTask?.cancel()
-        pageTask?.cancel()
-        requestGeneration += 1
-        searchWaitingToStart = false
-        发行版本结果 = []
-        制作人员结果 = []
-        会社结果 = []
-        当前状态 = .idle
-        正在加载下一页 = false
-        下一页错误 = nil
-        还有更多 = false
-        currentPage = 0
-    }
-}
-
-private enum 扩展搜索结果 {
-    case release(探索发行版本)
-    case staff(探索制作人员)
-    case producer(探索会社)
-}
-
-private struct 扩展搜索响应 {
-    let results: [扩展搜索结果]
-    let more: Bool
-}
-
 private extension 搜索范围 {
     /// 顶部分段选择器用的短名称。分段平分屏幕宽度，每段只有约 58pt，
     /// 各语言单独翻译成放得下的词（英语 VNs、Chars 等），不影响其他地方的“视觉小说”等文案。
@@ -942,39 +14,6 @@ private extension 搜索范围 {
         case .staff: return String(localized: "搜索分类.制作人员", defaultValue: "制作人员", comment: "搜索页顶部分段选择器，每段很窄，请用尽量短的词")
         case .producer: return String(localized: "搜索分类.会社", defaultValue: "会社", comment: "搜索页顶部分段选择器，每段很窄，请用尽量短的词")
         }
-    }
-
-    var is扩展搜索范围: Bool {
-        switch self {
-        case .release, .staff, .producer: return true
-        default: return false
-        }
-    }
-}
-
-private struct 视觉小说搜索排序选择: Equatable {
-    var sort: 视觉小说搜索排序
-    var isDescending: Bool
-
-    init(
-        sort: 视觉小说搜索排序 = .released,
-        isDescending: Bool? = nil
-    ) {
-        self.sort = sort
-        self.isDescending = isDescending ?? sort.defaultIsDescending
-    }
-}
-
-private struct 搜索扩展排序选择: Equatable {
-    var sort: 搜索扩展排序
-    var isDescending: Bool
-
-    init(
-        sort: 搜索扩展排序 = .added,
-        isDescending: Bool? = nil
-    ) {
-        self.sort = sort
-        self.isDescending = isDescending ?? sort.defaultIsDescending
     }
 }
 
@@ -1040,7 +79,13 @@ private struct 搜索资料库删除目标: Identifiable {
 
 @MainActor
 private final class 搜索输入存储 {
+    /// 搜索框里已经上屏的文字（和 `.searchable` 的绑定一致）
     var text: String
+    /// 搜索框里实际显示的文字和 `text` 不同时（输入法还没上屏的拼音、假名，SwiftUI 不更新绑定）为搜索框里的全部文字
+    var 输入中文本: String?
+
+    /// 用来搜索的文字：输入法还没上屏时也按搜索框里显示的文字搜索
+    var 查询: String { 输入中文本 ?? text }
 
     init(text: String) {
         self.text = text
@@ -1062,6 +107,8 @@ struct 搜索: View {
     @StateObject private var blurRevealConfirmation = 模糊解除确认器()
 
     @State private var searchInput: 搜索输入存储
+    /// 页面在屏幕上（没有被推入的页面盖住、所在的 Tab 是当前 Tab）。输入法还没上屏的文字只给可见的搜索页
+    @State private var 页面可见 = false
     @State private var hasSearchTextState: Bool
     @State private var selectedSort = 视觉小说搜索排序选择()
     @State private var characterSort = 搜索扩展排序选择(sort: .added)
@@ -1075,7 +122,7 @@ struct 搜索: View {
     @StateObject private var workBrowseModel = 作品浏览视图模型()
     /// 正在筛选的动画、漫画或轻小说列表
     @State private var workFilterType: 作品类型?
-    /// 动画、漫画与轻小说分类下标题菜单选中的对象（作品、角色、制作人员、动画公司）
+    /// 动画、漫画与轻小说下的对象（作品；跨类型的角色、制作人员、会社类别页里是对应的对象）
     @State private var workBrowseScope: 作品浏览范围 = .作品
     @StateObject private var personBrowseModel = AniList人物浏览视图模型()
     @State private var browseScopePickerHeight: CGFloat = 44
@@ -1092,6 +139,8 @@ struct 搜索: View {
     @State private var draftStaffFilters = 搜索扩展筛选()
     @State private var draftProducerFilters = 搜索扩展筛选()
     @State private var showsFilters = false
+    /// 跨类型的“角色”类别（视觉小说）筛选菜单里的“按特征浏览”
+    @State private var 显示特征列表 = false
     @State private var revealedImageIDs: Set<String> = []
     @State private var libraryItemsByID: [String: 用户列表项目] = [:]
     @State private var libraryListLoadedForUserID: String?
@@ -1123,6 +172,9 @@ struct 搜索: View {
     @State private var 综合搜索折叠区域: CGRect?
     @State private var 作品组动画代次: [String: Int] = [:]
     @State private var keyboardSearchFieldClearance: CGFloat = 0
+    /// 有搜索词时顶部的结果范围（和 Mac 的搜索范围相同）：“全部”是综合结果，其余只列出这一类
+    @State private var 结果范围选择: 搜索结果范围 = .all
+    @State private var 综合搜索滚动位置 = ScrollPosition(edge: .top)
 
     @AppStorage(搜索设置偏好.独立搜索Tab设置键)
     private var isIndependentSearchTab = 搜索设置偏好.独立搜索Tab默认值
@@ -1131,28 +183,30 @@ struct 搜索: View {
     private let showsSearchField: Bool
     /// 从详情页的标签进入时固定的对象与标签；搜索 Tab 本身为 nil
     private let 固定标签浏览: 标签浏览?
+    /// 从搜索首页的“浏览类别”进来时固定的一类（不显示搜索框和顶部的类型选择）
+    private let 固定浏览类别: 搜索浏览类别?
     /// 标签浏览那一组筛选条件：顶部的标签就是这组里的标签（特征）条件。
     /// 放在 @State 里：页面结构体每次刷新都会重新初始化，编号要和第一次写进筛选的一致
     @State private var 标签规则ID: UUID
 
-    @AppStorage("preferredTitleLang")
+    @AppStorage(App设置键.preferredTitleLang)
     private var preferredTitleLang: 标题语言 = .original
-    @AppStorage("fallbackTitleLang")
+    @AppStorage(App设置键.fallbackTitleLang)
     private var fallbackTitleLang: 标题语言 = .original
     @作品列表标题偏好读取 private var 标题偏好
-    @AppStorage("allowUnofficialTitles")
+    @AppStorage(App设置键.allowUnofficialTitles)
     private var allowUnofficialTitles = false
-    @AppStorage("staffNameLang")
+    @AppStorage(App设置键.staffNameLang)
     private var staffNameLang: 制作人员语言 = .romaji
-    @AppStorage("contentFilterEnabled")
+    @AppStorage(App设置键.contentFilterEnabled)
     private var contentFilterEnabled = false
-    @AppStorage("sexualThreshold")
+    @AppStorage(App设置键.sexualThreshold)
     private var sexualThreshold: Double = 0.8
-    @AppStorage("violenceThreshold")
+    @AppStorage(App设置键.violenceThreshold)
     private var violenceThreshold: Double = 1
-    @AppStorage("filterMode")
+    @AppStorage(App设置键.filterMode)
     private var filterMode: 内容过滤模式 = .both
-    @AppStorage("contentRestrictionMethod")
+    @AppStorage(App设置键.contentRestrictionMethod)
     private var contentRestrictionMethod: 内容限制方式 = .blurred
     @AppStorage(作品类型显示设置.键(.anime)) private var animeEnabled = true
     @AppStorage(作品类型显示设置.键(.manga)) private var mangaEnabled = true
@@ -1162,9 +216,22 @@ struct 搜索: View {
     init(
         searchText: Binding<String>? = nil,
         showsSearchField: Bool = true,
-        标签浏览 浏览: 标签浏览? = nil
+        标签浏览 浏览: 标签浏览? = nil,
+        浏览类别 类别: 搜索浏览类别? = nil
     ) {
         固定标签浏览 = 浏览
+        固定浏览类别 = 类别
+        if let 类别 {
+            if let type = 类别.作品类型值, type != .visualNovel {
+                _browseWorkType = State(initialValue: type)
+            }
+            if let scope = 类别.搜索范围值 {
+                _browseScope = State(initialValue: scope)
+            }
+            if let scope = 类别.作品范围值 {
+                _workBrowseScope = State(initialValue: scope)
+            }
+        }
         let ruleID = UUID()
         _标签规则ID = State(initialValue: ruleID)
         if let 浏览 {
@@ -1243,21 +310,25 @@ struct 搜索: View {
     }
 
     private var searchText: String {
-        searchInput.text
+        searchInput.查询
     }
 
     private var externalSearchTextValue: String? {
         externalSearchText?.wrappedValue
     }
 
-    /// 视觉小说下面的分类（作品、角色、发行版本、制作人员、会社）放在标题菜单里，标题显示当前分类。
+    /// 搜索 Tab：没有搜索词时是“搜索”，有搜索词时没有标题（和 Mac 相同，顶部换成结果范围）；类别页是类别名，标签浏览是标签名。
     private var searchNavigationTitle: String {
         if let 浏览 = 固定标签浏览 {
             let values = 当前标签值
             return values.count == 1 ? 标签显示名称(values[0]) : 浏览.对象.标题(数量: values.count)
         }
+        if hasSearchText, 固定浏览类别 == nil {
+            return ""
+        }
         if 显示视觉小说范围选择器 { return 浏览范围.localizedTitle }
         if 显示作品范围选择器, let type = 当前浏览作品类型 { return 当前作品范围.localizedTitle(for: type) }
+        if let 类别 = 固定浏览类别 { return 类别.标题 }
         return String(localized: "搜索")
     }
 
@@ -1268,7 +339,7 @@ struct 搜索: View {
     }
 
     private var 显示作品范围选择器: Bool {
-        固定标签浏览 == nil && !hasSearchText && 当前浏览作品类型 != nil
+        固定标签浏览 == nil && !hasSearchText && !显示首页 && 当前浏览作品类型 != nil
     }
 
     private var searchPrompt: String {
@@ -1279,15 +350,9 @@ struct 搜索: View {
         return ListFormatter.localizedString(byJoining: types.map(\.localizedTitle))
     }
 
-    private var usesIOS27SearchLayout: Bool {
-        if #available(iOS 27.0, *) {
-            return true
-        }
-        return false
-    }
-
+    /// iPad 常规宽度（Sidebar 布局）；窄窗口和 iPhone 一样
     private var usesIPadSearchLayout: Bool {
-        UIDevice.current.userInterfaceIdiom == .pad
+        UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass != .compact
     }
 
     /// iOS 27 的 iPhone 开启“独立搜索Tab”后，搜索 Tab 展开为 Tab 栏里的搜索框，
@@ -1295,6 +360,24 @@ struct 搜索: View {
     private var searchFieldLivesInTabBar: Bool {
         guard #available(iOS 27.0, *) else { return false }
         return !usesIPadSearchLayout && isIndependentSearchTab
+    }
+
+    /// iPhone（紧凑宽度）的搜索 Tab 本身：标题是“搜索”时用大标题
+    private var 使用大标题: Bool {
+        horizontalSizeClass == .compact && 固定标签浏览 == nil && 固定浏览类别 == nil
+            && searchNavigationTitle == String(localized: "搜索")
+    }
+
+    /// iPhone 的搜索框在导航栏下方时（iOS 26）：搜索时让系统收起标题那一排，搜索框移到最上面，结果范围紧接在下面。
+    /// 搜索结果没有标题和按钮，留着那一排只会把范围往下推（2026-11-16 用户在 iOS 26 真机上看到）
+    private var 搜索时收起标题行: Bool {
+        showsSearchField && !usesIPadSearchLayout && !searchFieldLivesInTabBar
+    }
+
+    /// 搜索结果没有标题，也没有排序和筛选，导航栏那一排是空的：iPhone 的搜索框在底部 Tab 栏里时隐藏导航栏，
+    /// 结果范围直接排在最上面（上面不留空）。搜索框在导航栏下方（iOS 26）或 iPad 时导航栏不能隐藏
+    private var 隐藏空导航栏: Bool {
+        horizontalSizeClass == .compact && searchFieldLivesInTabBar && 显示结果范围
     }
 
     private var usesExplicitSearchToolbarItem: Bool {
@@ -1335,7 +418,7 @@ struct 搜索: View {
                 searchContent
             }
         }
-        .searchPresentationToolbarBehavior(.avoidHidingContent)
+        .searchPresentationToolbarBehavior(搜索时收起标题行 ? .automatic : .avoidHidingContent)
         .modifier(
             iPad搜索工具栏项配置(
                 usesExplicitSearchItem: usesExplicitSearchToolbarItem
@@ -1346,9 +429,11 @@ struct 搜索: View {
     private var searchContent: some View {
         searchPresentationContent
             .onAppear {
+                页面可见 = true
                 syncExternalSearchTextIfNeeded()
             }
             .onDisappear {
+                页面可见 = false
                 syncExternalSearchTextIfNeeded()
                 blurRevealConfirmation.cancel()
             }
@@ -1358,15 +443,14 @@ struct 搜索: View {
         searchRootContent
         .background(Color.平台分组背景.ignoresSafeArea())
         .navigationTitle(Text(verbatim: searchNavigationTitle))
-        .平台内联导航标题()
-        .modifier(视觉小说范围标题菜单(
-            isEnabled: 显示视觉小说范围选择器,
-            scopes: 可选视觉小说范围,
-            selection: Binding(get: { 浏览范围 }, set: { browseScope = $0 }),
-            workType: 显示作品范围选择器 ? 当前浏览作品类型 : nil,
-            workSelection: Binding(get: { 当前作品范围 }, set: { workBrowseScope = $0 }),
-            isAttached: 固定标签浏览 == nil
-        ))
+        // iPhone 搜索 Tab 的“搜索”用大标题，和 Today 一样与工具栏按钮在同一排（系统的 inlineLarge）；
+        // 推入的类别页、标签浏览，以及 iPad 仍是内联标题
+        .toolbarTitleDisplayMode(使用大标题 ? .inlineLarge : .inline)
+        .toolbarVisibility(隐藏空导航栏 ? .hidden : .automatic, for: .navigationBar)
+        .搜索类别副标题(固定浏览类别?.跨类型 == true && !hasSearchText ? 当前大类.localizedTitle : nil)
+        .navigationDestination(isPresented: $显示特征列表) {
+            搜索特征列表页面()
+        }
         .Senkou订阅弹出(isPresented: $显示Senkou订阅)
         .navigationDestination(item: $resultDestination) { item in
             resultDestinationView(item)
@@ -1376,6 +460,7 @@ struct 搜索: View {
             搜索提交处理器 {
                 syncExternalSearchTextIfNeeded()
                 submitSearch(immediately: true)
+                if hasSearchText { 最近搜索记录.shared.记录(searchText) }
             }
         )
         .task {
@@ -1387,8 +472,11 @@ struct 搜索: View {
             updateSmartSearch()
         }
         .onChange(of: externalSearchTextValue) { _, newValue in
-            guard let newValue, newValue != searchText else { return }
+            guard let newValue, newValue != searchInput.text else { return }
             updateSearchText(newValue)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidChangeNotification)) { note in
+            更新输入中文本(note.object as? UITextField)
         }
         .onChange(of: viewModel.视觉小说结果) { _, results in
             smartSearch.补充作品系列(results.map(\.id))
@@ -1455,60 +543,9 @@ struct 搜索: View {
         searchFilterObservedContent
         .toolbar {
             // iPad 的搜索框在右上角，展开时系统会把同一侧的其他按钮收进“…”，排序和筛选放到左侧
-            ToolbarItemGroup(placement: usesExplicitSearchToolbarItem ? .topBarLeading : .平台主操作) {
-                if 当前浏览作品类型 != nil, !使用综合搜索, 当前作品范围 != .作品 {
-                    // 角色、制作人员与动画公司的列表没有排序与筛选
-                } else if let type = 当前浏览作品类型, !使用综合搜索 {
-                    // 动画、漫画与轻小说：AniList 的排序与筛选，每种作品各自记住
-                    作品浏览排序菜单(selection: workBrowseModel.排序(type)) { value in
-                        workBrowseModel.设置排序(value, for: type)
-                    }
-                    .accessibilityIdentifier("search.sort")
-
-                    Button {
-                        workFilterType = type
-                    } label: {
-                        Label(
-                            "筛选",
-                            systemImage: workBrowseModel.筛选(type).isEmpty
-                                ? "line.3.horizontal.decrease"
-                                : "line.3.horizontal.decrease.circle.fill"
-                        )
-                    }
-                    .accessibilityIdentifier("search.filter")
-                    .matchedTransitionSource(id: "SearchFilterSheet", in: namespace)
-                } else if !visualNovelEnabled {
-                    // 关闭视觉小说时，有搜索词的综合搜索不按视觉小说的字段排序与筛选
-                } else if 使用综合搜索 || 浏览范围 == .visualNovel {
-                    搜索排序菜单(
-                        selection: $selectedSort,
-                        hasSearchText: hasSearchText
-                    )
-                    .accessibilityIdentifier("search.sort")
-                } else if let sortBinding = extendedSortBinding(for: 浏览范围) {
-                    搜索扩展排序菜单(
-                        selection: sortBinding,
-                        scope: 浏览范围,
-                        hasSearchText: hasSearchText
-                    )
-                    .accessibilityIdentifier("search.sort")
-                }
-
-                // 视觉小说的筛选条件都是 VNDB 的（作品、角色、会社等）
-                if visualNovelEnabled && (使用综合搜索 || 当前浏览作品类型 == nil) {
-                    Button {
-                        presentFilters()
-                    } label: {
-                        Label(
-                            "筛选",
-                            systemImage: 当前筛选为空
-                                ? "line.3.horizontal.decrease"
-                                : "line.3.horizontal.decrease.circle.fill"
-                        )
-                    }
-                    .accessibilityIdentifier("search.filter")
-                    .matchedTransitionSource(id: "SearchFilterSheet", in: namespace)
-                }
+            ToolbarItemGroup(placement: 排序筛选位置) {
+                排序按钮
+                筛选按钮
             }
             // 筛选按钮会显示筛选是否生效，纵向栏空间不足时保留
             .平台可见优先级(.高)
@@ -1533,7 +570,7 @@ struct 搜索: View {
                     workBrowseModel.设置筛选(value, for: type)
                 }
             }
-            .navigationTransition(.zoom(sourceID: "SearchFilterSheet", in: namespace))
+            .弹窗缩放转场(sourceID: "SearchFilterSheet", in: namespace)
             .平台近全屏弹窗()
         }
         .sheet(isPresented: $showsFilters) {
@@ -1544,6 +581,8 @@ struct 搜索: View {
                     staffFilters: $draftStaffFilters,
                     producerFilters: $draftProducerFilters,
                     initialTarget: 筛选对象 ?? 浏览范围,
+                    // 类别页和标签浏览只有一种对象，不显示“筛选对象”
+                    固定对象: 固定浏览类别 != nil || 固定标签浏览 != nil,
                     补充标签: 固定标签浏览?.对象 == .视觉小说 ? 已知标签选项 : [],
                     补充特征: 固定标签浏览?.对象 == .角色 ? 已知标签选项 : []
                 ) {
@@ -1553,7 +592,7 @@ struct 搜索: View {
                     producerFilters = draftProducerFilters
                 }
             }
-            .navigationTransition(.zoom(sourceID: "SearchFilterSheet", in: namespace))
+            .弹窗缩放转场(sourceID: "SearchFilterSheet", in: namespace)
             .平台近全屏弹窗()
         }
         .sheet(item: $libraryEditorTarget) { target in
@@ -1618,7 +657,13 @@ struct 搜索: View {
         // 用 ZStack 而不是 Group：Group 会把后面的 overlay 分别挂到每个分支上，
         // 从视觉小说切到动画等分类时换了分支，顶部分段控件会被重建，切换动画也就被打断
         ZStack {
-            if 使用综合搜索 {
+            if 显示首页 {
+                搜索首页(类别: 首页类别) { text in
+                    updateSearchText(text)
+                    syncExternalSearchTextIfNeeded()
+                    最近搜索记录.shared.记录(text)
+                }
+            } else if 使用综合搜索 {
                 综合搜索滚动页面
             } else if let type = 当前浏览作品类型 {
                 平台滚动页面 {
@@ -1664,6 +709,7 @@ struct 搜索: View {
                     标签: 当前标签值.map { .init(值: $0, 名称: 标签显示名称($0)) },
                     候选: 浏览.候选,
                     来源名称: 浏览.来源名称,
+                    候选标题: 浏览.候选标题,
                     同时带有: 标签规则同时带有,
                     移除: { value in 设置标签值(当前标签值.filter { $0 != value }) },
                     添加: { tag in
@@ -1822,10 +868,12 @@ struct 搜索: View {
 
     @ViewBuilder
     private var searchEmptyContentUnavailableView: some View {
-        if 使用综合搜索 {
+        if 显示首页 {
+            EmptyView()
+        } else if 使用综合搜索 {
             if !综合搜索正在载入,
                viewModel.视觉小说状态 != .loading,
-               综合搜索条目列表.isEmpty,
+               范围内综合搜索条目.isEmpty,
                !综合搜索失败 {
                 ContentUnavailableView.search
             }
@@ -1850,8 +898,26 @@ struct 搜索: View {
     }
 
     private func updateSearchText(_ newValue: String) {
-        guard searchInput.text != newValue else { return }
+        let 原查询 = searchInput.查询
         searchInput.text = newValue
+        searchInput.输入中文本 = nil
+        查询已改变(原查询: 原查询)
+    }
+
+    /// 输入法还没上屏时 `.searchable` 的绑定不会更新，这里直接读搜索框里显示的文字，边拼写边搜索。
+    /// 只用来搜索、不写回绑定（写回会打断输入法）；上屏后绑定更新，`updateSearchText` 再接着用上屏的文字。
+    private func 更新输入中文本(_ field: UITextField?) {
+        guard showsSearchField, 页面可见, let field = field as? UISearchTextField, field.isFirstResponder,
+              field.placeholder == searchPrompt else { return }
+        let 显示文字 = field.text ?? ""
+        let 原查询 = searchInput.查询
+        searchInput.输入中文本 = 显示文字 == searchInput.text ? nil : 显示文字
+        查询已改变(原查询: 原查询)
+    }
+
+    private func 查询已改变(原查询: String) {
+        let newValue = searchInput.查询
+        guard newValue != 原查询 else { return }
         作品组平铺选择 = [:]
 
         let previouslyHadText = hasSearchTextState
@@ -1861,6 +927,8 @@ struct 搜索: View {
         if hasSearchTextState != hasText {
             hasSearchTextState = hasText
         }
+        // 清空搜索框后回到“全部”（和 Mac 相同）
+        if !hasText, 结果范围选择 != .all { 结果范围选择 = .all }
 
         let activeSortChanged: Bool
         if hasText, !previouslyHadText {
@@ -2557,7 +1625,11 @@ struct 搜索: View {
         )
 
         return ZStack {
-            CachedAsyncImage(url: URL(string: url ?? ""), contentMode: .fill)
+            CachedAsyncImage(
+                url: URL(string: url ?? ""),
+                contentMode: .fill,
+                targetMaxPixelSize: ceil(max(width, height) * 3)
+            )
                 .frame(width: width, height: height)
                 .clipped()
                 .应用不安全内容限制(
@@ -2660,6 +1732,14 @@ struct 搜索: View {
     /// 第一层：视觉小说、动画、漫画、轻小说（设置里打开的）。设置了筛选条件时只有视觉小说（筛选的都是 VNDB 的对象）。
     private var 可选大类: [作品类型] {
         if case let .作品(type) = 固定标签浏览?.对象 { return [type] }
+        if let 类别 = 固定浏览类别 {
+            // 跨类型的类别：设置里打开的、这一类支持的作品类型，在筛选菜单里选
+            if 类别.跨类型 {
+                let types = 类别.可选作品类型(已启用: 已启用类型)
+                return types.isEmpty ? [.visualNovel] : types
+            }
+            return [类别.作品类型值 ?? .visualNovel]
+        }
         if 筛选对象 != nil { return [.visualNovel] }
         let types = 已启用类型
         let result = [作品类型.visualNovel, .anime, .manga, .lightNovel].filter(types.contains)
@@ -2676,6 +1756,7 @@ struct 搜索: View {
     /// 设置了筛选条件时只有筛选的那一种对象。
     private var 可选视觉小说范围: [搜索范围] {
         if let 浏览 = 固定标签浏览 { return [浏览.对象 == .角色 ? .character : .visualNovel] }
+        if let scope = 固定浏览类别?.搜索范围值 { return [scope] }
         if let 对象 = 筛选对象 { return [对象] }
         return [.visualNovel, .character, .release, .staff, .producer]
     }
@@ -2695,11 +1776,23 @@ struct 搜索: View {
 
     /// 没有搜索词、选中视觉小说时，标题变成菜单，选择作品、角色、发行版本、制作人员或会社。
     private var 显示视觉小说范围选择器: Bool {
-        !hasSearchText && 当前大类 == .visualNovel && 可选视觉小说范围.count > 1
+        // 搜索首页和从首页进入的类别页不显示（类别已经分开，标题是“搜索”或类别名）
+        !hasSearchText && !显示首页 && 固定浏览类别 == nil
+            && 当前大类 == .visualNovel && 可选视觉小说范围.count > 1
     }
 
     private var 显示浏览范围选择器: Bool {
-        !hasSearchText && 显示大类选择器
+        !hasSearchText && 显示大类选择器 && !显示首页 && 固定浏览类别 == nil
+    }
+
+    /// 和 Mac 相同：没有搜索词、没有筛选、不是固定的一类或标签浏览时，显示搜索首页（最近搜索、浏览类别等）
+    private var 显示首页: Bool {
+        !hasSearchText && 固定标签浏览 == nil && 固定浏览类别 == nil && 筛选对象 == nil
+    }
+
+    /// 搜索首页列出的类别：设置里打开的作品类型，以及跨类型的角色、制作人员、会社与标签
+    private var 首页类别: [搜索浏览类别] {
+        搜索浏览类别.首页类别(已启用: 已启用类型)
     }
 
     private func 浏览筛选为空(for scope: 搜索范围) -> Bool {
@@ -2719,7 +1812,7 @@ struct 搜索: View {
         return 筛选
     }
 
-    /// 与资料库共用原生分段栏：视觉小说、动画、漫画、轻小说。视觉小说下面的分类在标题菜单里。
+    /// 与资料库共用原生分段栏：视觉小说、动画、漫画、轻小说。视觉小说下的其他对象在筛选的“筛选对象”里选。
     private var 浏览范围选择器: some View {
         let 大类 = 可选大类
         return 可滚动分段控件(
@@ -2739,8 +1832,10 @@ struct 搜索: View {
         .accessibilityIdentifier("search.type")
     }
 
+    /// iPhone 每段很窄，用短名称；iPad 空间足够，用完整的类型名称
     private static func 大类标题(_ type: 作品类型) -> String {
-        switch type {
+        if UIDevice.current.userInterfaceIdiom == .pad { return type.localizedTitle }
+        return switch type {
         case .visualNovel: 搜索范围.visualNovel.短标题
         case .anime: String(localized: "搜索分类.动画", defaultValue: "动画", comment: "搜索页顶部分段选择器，每段很窄，请用尽量短的词")
         case .manga: String(localized: "搜索分类.漫画", defaultValue: "漫画", comment: "搜索页顶部分段选择器，每段很窄，请用尽量短的词")
@@ -3190,20 +2285,31 @@ struct 搜索: View {
         var 输入 = 综合搜索合并.输入()
         输入.按相关程度 = 按相关程度排序
         输入.查询 = searchText
+        // 搜索完全在设备上进行（名称库），结果都来自智能搜索
+        let 命中 = smartSearch.结果集.命中
+        输入.制作人员 = smartSearch.制作人员
+        输入.会社 = smartSearch.会社
+        for 项 in 命中 {
+            if let 所属 = 项.所属作品 { 输入.角色所属[项.编号] = 所属 }
+        }
         if 输入.按相关程度 {
-            输入.智能搜索命中 = smartSearch.结果集.命中
-            输入.制作人员 = smartSearch.制作人员
-            输入.会社 = smartSearch.会社
-            for 命中 in 输入.智能搜索命中 {
-                if let 所属 = 命中.所属作品 { 输入.角色所属[命中.编号] = 所属 }
-            }
+            输入.智能搜索命中 = 命中
         }
         // 角色的所属作品（即使不按相关程度排序也要用它们把角色挂在作品下）
         for (编号, 作品) in smartSearch.作品 where 内容可见(作品) {
             输入.作品[编号] = 作品
         }
-        for (编号, 角色) in smartSearch.角色 where 输入.按相关程度 && 内容可见(角色) {
+        for (编号, 角色) in smartSearch.角色 where 内容可见(角色) {
             输入.角色[编号] = 角色
+        }
+        if !输入.按相关程度 {
+            // 其他排序方式：智能搜索找到的视觉小说按所选字段排列，角色、会社和制作人员按相关程度接在后面
+            let 作品 = 命中.filter { $0.类型 == .视觉小说 }.compactMap { 输入.作品[$0.编号] }
+            输入.VNDB作品顺序 = 综合搜索合并.本地排序(作品, 排序: selectedSort.sort, 降序: selectedSort.isDescending).map(\.id)
+            输入.在线作品顺序 = 命中.filter { [.动画, .漫画, .轻小说].contains($0.类型) }.map(\.编号)
+            输入.VNDB角色顺序 = 命中.filter { $0.类型 == .角色 && 输入.角色[$0.编号] != nil }.map(\.编号)
+            输入.VNDB制作人员顺序 = 命中.filter { $0.类型 == .制作人员 }.map(\.编号)
+            输入.VNDB会社顺序 = 命中.filter { $0.类型 == .会社 }.map(\.编号)
         }
         for 作品 in 可见视觉小说结果 {
             输入.作品[作品.id] = 作品
@@ -3227,7 +2333,6 @@ struct 搜索: View {
         where !(contentFilterEnabled && contentRestrictionMethod == .hidden && 作品.成人内容) {
             输入.动画漫画[编号] = 作品
         }
-        输入.在线作品顺序 = smartSearch.在线作品顺序
         输入.作品系列 = smartSearch.作品系列
         输入.偏好 = smartSearch.偏好
         输入.企划 = smartSearch.企划
@@ -3252,16 +2357,20 @@ struct 搜索: View {
         }
     }
 
-    /// 智能搜索、VNDB 各分类的首页和角色所属作品都取回后才显示结果，避免结果出来后又重新排列。
+    /// 智能搜索的第一个结果概率达到“有把握”，并且合并后的第一条就是它（和 Mac 相同）。
+    /// 按其他字段排序或设了筛选时不显示（这时第一条不一定是最像的）
+    private func 综合搜索有最佳结果(_ 条目: [综合搜索条目]) -> Bool {
+        guard 按相关程度排序, 筛选对象 == nil,
+              let 首 = smartSearch.结果集.命中.first, 首.概率 >= 综合搜索合并.有把握概率 else { return false }
+        return 条目.first?.包含(首.编号) == true
+    }
+
+    /// 智能搜索（含系列）完成后才显示结果，避免结果出来后又重新排列。搜索在设备上完成，通常不到一瞬间。
+    /// 只在这次搜索还没出过结果时显示载入占位；之后改关键词时保留上一次的结果，新结果出来后直接替换。
     private var 综合搜索正在载入: Bool {
-        viewModel.视觉小说状态 == .loading
-            || viewModel.角色状态 == .loading
-            || staffSearchViewModel.当前状态 == .loading
-            || producerSearchViewModel.当前状态 == .loading
-            || smartSearch.正在搜索
-            || smartSearch.正在搜索作品
-            || smartSearch.所属作品待补充(viewModel.角色结果)
-            || smartSearch.系列待补充(viewModel.视觉小说结果.map(\.id))
+        guard !smartSearch.已显示过结果 else { return false }
+        return smartSearch.正在搜索
+            || smartSearch.系列待补充(smartSearch.结果集.命中.filter { $0.类型 == .视觉小说 }.map(\.编号))
     }
 
     private var 综合搜索失败: Bool {
@@ -3306,19 +2415,25 @@ struct 搜索: View {
         return ScrollView {
             Group {
                 if 综合搜索正在载入 {
-                    HStack(alignment: .top, spacing: 16) {
-                        ForEach(0..<列数, id: \.self) { _ in
-                            VStack(spacing: 12) {
-                                ForEach(0..<5, id: \.self) { _ in
-                                    搜索视觉小说加载占位行()
-                                        .padding(综合行内边距)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(Color.平台次级分组背景, in: 综合卡片形状(下属: false))
+                    VStack(spacing: 20) {
+                        // 第一次启动时搜索要等智能搜索整理完作品资料，说明一下为什么还没有结果
+                        if smartSearchModelState.正在首次准备 {
+                            智能搜索准备提示()
+                        }
+                        HStack(alignment: .top, spacing: 16) {
+                            ForEach(0..<列数, id: \.self) { _ in
+                                VStack(spacing: 12) {
+                                    ForEach(0..<5, id: \.self) { _ in
+                                        搜索视觉小说加载占位行()
+                                            .padding(综合行内边距)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .background(Color.平台次级分组背景, in: 综合卡片形状(下属: false))
+                                    }
                                 }
                             }
                         }
+                        .accessibilityHidden(true)
                     }
-                    .accessibilityHidden(true)
                 } else if case let .failed(message) = viewModel.视觉小说状态 {
                     探索加载失败页面(message: message) {
                         submitSearch(immediately: true)
@@ -3326,8 +2441,27 @@ struct 搜索: View {
                     // 在滚动视图里也垂直居中（减去上下各 12 点的内边距）
                     .containerRelativeFrame(.vertical) { 高度, _ in max(高度 - 24, 0) }
                 } else {
-                    let 条目 = Array(综合搜索条目列表.enumerated())
-                    VStack(spacing: 12) {
+                    // 第一个结果有把握就是要找的内容时，单独放在最上面的“最佳结果”里（和 Mac、“音乐”App 相同）；
+                    // 只在“全部”里显示
+                    let 全部条目 = 范围内综合搜索条目
+                    let 最佳 = 当前结果范围 == .all && 综合搜索有最佳结果(全部条目) ? 全部条目.first : nil
+                    let 条目 = Array((最佳 == nil ? 全部条目 : Array(全部条目.dropFirst())).enumerated())
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let 最佳 {
+                            Text("最佳结果")
+                                .font(.title3.weight(.semibold))
+                                .padding(.horizontal, 4)
+                            综合搜索条目视图(最佳)
+                                // 两列时只占一列的宽度，和下面的卡片一样宽
+                                .frame(maxWidth: 列数 == 1 ? .infinity : max((综合搜索区域尺寸.width - 32 - 16) / 2, 0), alignment: .leading)
+                                .zIndex(Double(条目.count + 1))
+                            if !条目.isEmpty {
+                                Text("其他")
+                                    .font(.title3.weight(.semibold))
+                                    .padding(.horizontal, 4)
+                                    .padding(.top, 8)
+                            }
+                        }
                         if 列数 == 2 {
                             // iPhone Duo 横向半折叠时两列分到折叠线两侧，没有折叠时与平分两列相同
                             沉浸详情等高双栏布局(
@@ -3349,6 +2483,7 @@ struct 搜索: View {
                         if 综合搜索正在加载下一页 {
                             ProgressView()
                                 .padding()
+                                .frame(maxWidth: .infinity)
                         }
                     }
                 }
@@ -3361,6 +2496,73 @@ struct 搜索: View {
         .onGeometryChange(for: CGSize.self) { $0.size } action: { 综合搜索区域尺寸 = $0 }
         .scrollDismissesKeyboard(.immediately)
         .平台柔和滚动边缘(for: .top)
+        // 换了范围回到顶部。不能用 .id 重建滚动视图：顶部的范围栏也会跟着重建，液态玻璃的动画被切断
+        .scrollPosition($综合搜索滚动位置)
+        .onChange(of: 当前结果范围) { _, _ in
+            综合搜索滚动位置.scrollTo(edge: .top)
+        }
+        .平台安全区域栏(edge: .top, spacing: 0) {
+            if 显示结果范围 {
+                搜索结束时隐藏(查询: searchText) {
+                    搜索结果范围栏(范围: 可选结果范围, 选择: $结果范围选择)
+                }
+            }
+        }
+    }
+
+    // MARK: 结果范围
+
+    /// 和 Mac 相同：全部、视觉小说、角色（随视觉小说开关），再加设置里打开的动画、漫画、轻小说
+    private var 可选结果范围: [搜索结果范围] {
+        var 范围: [搜索结果范围] = [.all]
+        let types = 已启用类型
+        if types.contains(.visualNovel) { 范围 += [.visualNovel, .character] }
+        范围 += [作品类型.anime, .manga, .lightNovel].filter(types.contains).map { .work($0) }
+        return 范围
+    }
+
+    /// 只有一类可选时（“全部”和它一样）不显示；用筛选只看一种对象时也不显示
+    private var 显示结果范围: Bool {
+        使用综合搜索 && 筛选对象 == nil && 固定浏览类别 == nil && 固定标签浏览 == nil && 可选结果范围.count > 2
+    }
+
+    private var 当前结果范围: 搜索结果范围 {
+        显示结果范围 && 可选结果范围.contains(结果范围选择) ? 结果范围选择 : .all
+    }
+
+    /// 当前范围里的条目：都来自同一份综合结果，顺序不变
+    private var 范围内综合搜索条目: [综合搜索条目] {
+        let 全部 = 综合搜索条目列表
+        switch 当前结果范围 {
+        case .all:
+            return 全部
+        case .visualNovel:
+            return 全部.filter {
+                if case .作品 = $0 { return true }
+                return false
+            }
+        case .character:
+            // 挂在所属作品下的角色也单独列出
+            var 已有: Set<String> = []
+            var 角色们: [综合搜索条目] = []
+            for item in 全部 {
+                let 这些: [角色搜索结果]
+                switch item {
+                case let .角色(角色): 这些 = [角色]
+                case let .作品(组): 这些 = 组.角色
+                default: 这些 = []
+                }
+                for 角色 in 这些 where 已有.insert(角色.id).inserted {
+                    角色们.append(.角色(角色))
+                }
+            }
+            return 角色们
+        case let .work(type):
+            return 全部.filter {
+                if case let .动画漫画(组) = $0 { return 组.作品.类型 == type }
+                return false
+            }
+        }
     }
 
     private func 综合搜索结果列(
@@ -3756,7 +2958,11 @@ struct 搜索: View {
                 )
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
                 元数据流式布局(间距: 8) {
-                    if let 格式 = 作品.格式 {
+                    // 动画各季的格式（TV、剧场版）有区别；漫画、轻小说显示类型，和主卡片一致
+                    // （Bangumi 一卷一个条目的书，格式是平台原文“小说”“漫画”，不随界面语言）
+                    if 作品.类型 != .anime {
+                        metadata(icon: 作品.类型.symbolName, text: 作品.类型.localizedTitle)
+                    } else if let 格式 = 作品.格式 {
                         metadata(icon: 作品.类型.symbolName, text: 格式)
                     }
                     if let 年份 = 作品.年份 {
@@ -3949,6 +3155,11 @@ struct 搜索: View {
     }
 
     private func submitSearch(immediately: Bool = false) {
+        // 搜索首页的各个分区自己载入，这里不载入浏览列表
+        if 显示首页 {
+            updateSmartSearch()
+            return
+        }
         if !使用综合搜索, let type = 当前浏览作品类型 {
             if 当前作品范围 == .作品 {
                 workBrowseModel.加载首页(type)
@@ -3964,26 +3175,10 @@ struct 搜索: View {
             return
         }
         if 使用综合搜索 {
-            // 有搜索词：所有分类一起搜索，结果合并显示（筛选作品时只显示作品）
-            viewModel.更新搜索(
-                关键词: searchText, 范围: .visualNovel, 筛选: 浏览作品筛选,
-                排序: selectedSort.sort, 降序: selectedSort.isDescending,
-                允许空搜索: true, 立即: immediately
-            )
-            viewModel.更新搜索(
-                关键词: searchText, 范围: .character, 筛选: 浏览作品筛选,
-                排序: selectedSort.sort, 扩展筛选: characterFilters,
-                扩展排序: .relevance,
-                允许空搜索: false, 立即: immediately
-            )
-            staffSearchViewModel.更新搜索(
-                关键词: searchText, 范围: .staff,
-                筛选: staffFilters, 排序: .relevance, 立即: immediately
-            )
-            producerSearchViewModel.更新搜索(
-                关键词: searchText, 范围: .producer,
-                筛选: producerFilters, 排序: .relevance, 立即: immediately
-            )
+            // 有搜索词：所有分类一起在设备上搜索（名称库），结果合并显示（筛选作品时只显示作品）；不向各平台搜索
+            viewModel.清空关键词搜索()
+            staffSearchViewModel.清空()
+            producerSearchViewModel.清空()
         } else {
             // 没有搜索词，或筛选的是作品以外的对象：只载入这一种对象
             let 关键词 = hasSearchText ? searchText : ""
@@ -4022,11 +3217,132 @@ struct 搜索: View {
     }
 
     private func syncExternalSearchTextIfNeeded() {
+        // 只同步上屏的文字：外部的绑定会传回 `.searchable`，写入还没上屏的文字会打断输入法
         guard let externalSearchText,
-              externalSearchText.wrappedValue != searchText else {
+              externalSearchText.wrappedValue != searchInput.text else {
             return
         }
-        externalSearchText.wrappedValue = searchText
+        externalSearchText.wrappedValue = searchInput.text
+    }
+
+    private var 排序筛选位置: ToolbarItemPlacement {
+        usesExplicitSearchToolbarItem ? .topBarLeading : .平台主操作
+    }
+
+    /// 角色、制作人员与动画公司（AniList）的列表没有排序与筛选；搜索首页没有列表
+    /// 搜索结果（有搜索词）没有排序和筛选：按相关程度排列就够了（2026-11-16 用户决定删掉）。
+    /// 类别页、标签浏览等列表照旧
+    private var 显示排序按钮: Bool {
+        if 显示首页 || hasSearchText { return false }
+        if 当前浏览作品类型 != nil, !使用综合搜索 { return 当前作品范围 == .作品 }
+        guard visualNovelEnabled else { return false }
+        return 使用综合搜索 || 浏览范围 == .visualNovel || extendedSortBinding(for: 浏览范围) != nil
+    }
+
+    private var 显示筛选按钮: Bool {
+        if let 类别 = 固定浏览类别, 类别.跨类型, !hasSearchText { return true }
+        if 显示首页 || hasSearchText { return false }
+        if 当前浏览作品类型 != nil, !使用综合搜索 { return 当前作品范围 == .作品 }
+        return visualNovelEnabled && (使用综合搜索 || 当前浏览作品类型 == nil)
+    }
+
+    @ViewBuilder
+    private var 排序按钮: some View {
+        if !显示排序按钮 {
+            EmptyView()
+        } else if let type = 当前浏览作品类型, !使用综合搜索 {
+            // 动画、漫画与轻小说：AniList 的排序，每种作品各自记住
+            作品浏览排序菜单(selection: workBrowseModel.排序(type)) { value in
+                workBrowseModel.设置排序(value, for: type)
+            }
+            .accessibilityIdentifier("search.sort")
+        } else if 使用综合搜索 || 浏览范围 == .visualNovel {
+            搜索排序菜单(selection: $selectedSort, hasSearchText: hasSearchText)
+                .accessibilityIdentifier("search.sort")
+        } else if let sortBinding = extendedSortBinding(for: 浏览范围) {
+            搜索扩展排序菜单(selection: sortBinding, scope: 浏览范围, hasSearchText: hasSearchText)
+                .accessibilityIdentifier("search.sort")
+        }
+    }
+
+    @ViewBuilder
+    private var 筛选按钮: some View {
+        if !显示筛选按钮 {
+            EmptyView()
+        } else if let 类别 = 固定浏览类别, 类别.跨类型, !hasSearchText {
+            类别筛选菜单(类别)
+        } else if let type = 当前浏览作品类型, !使用综合搜索 {
+            Button {
+                workFilterType = type
+            } label: {
+                Label(
+                    "筛选",
+                    systemImage: workBrowseModel.筛选(type).isEmpty
+                        ? "line.3.horizontal.decrease"
+                        : "line.3.horizontal.decrease.circle.fill"
+                )
+            }
+            .accessibilityIdentifier("search.filter")
+            .matchedTransitionSource(id: "SearchFilterSheet", in: namespace)
+        } else {
+            // 视觉小说的筛选条件都是 VNDB 的（作品、角色、会社等）
+            Button {
+                presentFilters()
+            } label: {
+                Label(
+                    "筛选",
+                    systemImage: 当前筛选为空
+                        ? "line.3.horizontal.decrease"
+                        : "line.3.horizontal.decrease.circle.fill"
+                )
+            }
+            .accessibilityIdentifier("search.filter")
+            .matchedTransitionSource(id: "SearchFilterSheet", in: namespace)
+        }
+    }
+
+    /// 跨类型的类别（角色、制作人员、会社）的筛选菜单：先选作品类型；视觉小说还可以打开 VNDB 的筛选条件，角色还可以按特征浏览。
+    private func 类别筛选菜单(_ 类别: 搜索浏览类别) -> some View {
+        let 可选 = 可选大类
+        let 已筛选 = 当前大类 == .visualNovel && !当前筛选为空
+        return Menu {
+            if 可选.count > 1 {
+                Section("作品类型") {
+                    Picker("作品类型", selection: Binding(
+                        get: { 当前大类 },
+                        set: { type in browseWorkType = type == .visualNovel ? nil : type }
+                    )) {
+                        ForEach(可选, id: \.self) { type in
+                            Label(type.localizedTitle, systemImage: type.symbolName).tag(type)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                }
+            }
+            if 当前大类 == .visualNovel {
+                Section {
+                    if 类别 == .character {
+                        Button {
+                            显示特征列表 = true
+                        } label: {
+                            Label("按特征浏览", systemImage: 搜索浏览类别.trait.symbolName)
+                        }
+                    }
+                    Button {
+                        presentFilters()
+                    } label: {
+                        Label("更多筛选条件…", systemImage: "slider.horizontal.3")
+                    }
+                }
+            }
+        } label: {
+            Label(
+                "筛选",
+                systemImage: 已筛选 ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease"
+            )
+        }
+        .accessibilityIdentifier("search.filter")
+        .matchedTransitionSource(id: "SearchFilterSheet", in: namespace)
     }
 
     private func presentFilters() {
@@ -4039,49 +3355,6 @@ struct 搜索: View {
 }
 
 /// 搜索页标题的菜单：视觉小说下面的作品、角色、发行版本、制作人员、会社。
-private struct 视觉小说范围标题菜单: ViewModifier {
-    let isEnabled: Bool
-    let scopes: [搜索范围]
-    @Binding var selection: 搜索范围
-    /// 动画、漫画或轻小说分类时的类型；不显示菜单时为 nil。
-    let workType: 作品类型?
-    @Binding var workSelection: 作品浏览范围
-
-    // 不能用 if/else 包住 content：切换分类时整页会被重建，分段控件的动画也会被打断。
-    /// 标签浏览的页面范围固定，不挂标题菜单（推入的页面上即使菜单是空的也会显示箭头）
-    var isAttached = true
-
-    // 标题菜单一直挂着，没有分类可选时菜单是空的，系统不显示菜单箭头
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if isAttached {
-            titleMenuContent(content)
-        } else {
-            content
-        }
-    }
-
-    private func titleMenuContent(_ content: Content) -> some View {
-        content.toolbarTitleMenu {
-            if isEnabled {
-                Picker("搜索范围", selection: $selection) {
-                    ForEach(scopes) { scope in
-                        Label(scope.localizedTitle, systemImage: scope.systemImage).tag(scope)
-                    }
-                }
-                .pickerStyle(.inline)
-            } else if let workType {
-                Picker("搜索范围", selection: $workSelection) {
-                    ForEach(作品浏览范围.可用范围(for: workType)) { scope in
-                        Label(scope.localizedTitle(for: workType), systemImage: scope.systemImage).tag(scope)
-                    }
-                }
-                .pickerStyle(.inline)
-            }
-        }
-    }
-}
-
 private struct iPad搜索工具栏项配置: ViewModifier {
     let usesExplicitSearchItem: Bool
 
@@ -4114,7 +3387,7 @@ private struct 搜索排序菜单: View {
 
     var body: some View {
         Menu {
-            Picker("排序依据", selection: sortBinding) {
+            Picker("排序方式", selection: sortBinding) {
                 ForEach(视觉小说搜索排序.available(hasSearchText: hasSearchText)) { sort in
                     Label {
                         Text(verbatim: sort.localizedTitle)
@@ -4167,7 +3440,7 @@ private struct 搜索扩展排序菜单: View {
 
     var body: some View {
         Menu {
-            Picker("排序依据", selection: sortBinding) {
+            Picker("排序方式", selection: sortBinding) {
                 ForEach(
                     搜索扩展排序.available(
                         for: scope,
@@ -4410,6 +3683,24 @@ private func 搜索占位线(
         .frame(width: width, height: height)
 }
 
+/// 第一次启动、智能搜索还在整理作品资料时（搜索要等它完成）显示在搜索结果的位置。
+private struct 智能搜索准备提示: View {
+    var body: some View {
+        VStack(spacing: 8) {
+            ProgressView()
+            Text("正在准备智能搜索…")
+                .font(.headline)
+            Text("首次使用需要从数据库建立索引。这可能需要一些时间。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 private struct 搜索视觉小说加载占位行: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -4517,85 +3808,6 @@ enum 综合搜索导航目标: Hashable, Identifiable {
     }
 }
 
-/// 按下时卡片变暗，与系统列表行一致。
-struct 综合搜索卡片按钮样式: ButtonStyle {
-    let 形状: RoundedRectangle
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .overlay {
-                if configuration.isPressed {
-                    形状.fill(Color.primary.opacity(0.08))
-                }
-            }
-    }
-}
-
-/// 作品组的卡片堆：第一个子视图是作品卡片，其余是下属卡片。
-/// 前 `平铺数量` 张下属卡片在作品卡片下面依次平铺（左右各内缩 `内缩`，居中）；
-/// 其余的叠在作品卡片后面，底边依次往下错开 `露出`、宽度依次收窄，只露出边缘。
-/// 在动画里逐张改变 `平铺数量`，卡片就一张张从作品卡片后面弹出或收回。
-struct 卡片堆叠布局: Layout {
-    var 平铺数量: Int
-    var 露出: CGFloat
-    var 内缩: CGFloat
-    /// 作品卡片和第一张平铺卡片之间留出放胶囊的空隙
-    var 胶囊间距: CGFloat
-    var 间距: CGFloat = 8
-    /// 展开时整组外面灰框的内边距。给出时，叠着的卡片也按展开后的位置和宽度排版，
-    /// 看起来的收窄由卡片自己的背景做（每深一层两侧各收 `叠放收窄`），这样展开时卡片里的文字只移动、不重新排版。
-    /// 为 nil 时叠着的卡片直接按收窄后的宽度排版
-    var 外框边距: CGFloat? = nil
-
-    static let 叠放收窄: CGFloat = 10
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let 作品 = subviews.first else { return .zero }
-        let 宽 = proposal.width ?? 作品.sizeThatFits(.unspecified).width
-        let 作品高 = 作品.sizeThatFits(.init(width: 宽, height: nil)).height
-        let 下属 = Array(subviews.dropFirst())
-        guard !下属.isEmpty else { return CGSize(width: 宽, height: 作品高) }
-        let 平铺 = min(平铺数量, 下属.count)
-        if 平铺 == 0 {
-            return CGSize(width: 宽, height: 作品高 + 露出 * CGFloat(min(下属.count, 2)))
-        }
-        var 高 = 作品高 + 胶囊间距 - 间距
-        for 卡片 in 下属.prefix(平铺) {
-            高 += 间距 + 卡片.sizeThatFits(.init(width: 宽 - 内缩 * 2, height: nil)).height
-        }
-        return CGSize(width: 宽, height: 高)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        guard let 作品 = subviews.first else { return }
-        let 宽 = bounds.width
-        let 作品高 = 作品.sizeThatFits(.init(width: 宽, height: nil)).height
-        作品.place(at: bounds.origin, anchor: .topLeading, proposal: .init(width: 宽, height: 作品高))
-        var y = bounds.minY + 作品高 + 胶囊间距 - 间距
-        for (序号, 卡片) in subviews.dropFirst().enumerated() {
-            if 序号 < 平铺数量 {
-                let 卡片宽 = 宽 - 内缩 * 2
-                let 高 = 卡片.sizeThatFits(.init(width: 卡片宽, height: nil)).height
-                y += 间距
-                卡片.place(at: CGPoint(x: bounds.minX + 内缩, y: y), anchor: .topLeading, proposal: .init(width: 卡片宽, height: 高))
-                y += 高
-            } else {
-                // 还叠着的卡片：和作品卡片一样高，藏在作品卡片后面，底边错开露出边缘
-                // （卡片本身可能比作品卡片高，按作品卡片的高度裁剪，否则会从作品卡片上方露出来）。
-                // 宽度和横向位置与展开后相同，两侧收窄由卡片背景完成。
-                // 已经有卡片平铺时外框的内边距已经让出来了，不能再内缩一次，否则逐张展开时后面的卡片会先变窄、文字重新排版
-                let 深度 = CGFloat(min(序号 - 平铺数量 + 1, 2))
-                let 收窄 = 外框边距.map { 平铺数量 > 0 ? 0 : $0 } ?? 深度 * Self.叠放收窄
-                卡片.place(
-                    at: CGPoint(x: bounds.minX + 收窄, y: bounds.minY + 露出 * 深度),
-                    anchor: .topLeading,
-                    proposal: .init(width: 宽 - 收窄 * 2, height: 作品高)
-                )
-            }
-        }
-    }
-}
-
 #if DEBUG
 // MARK: - PaperVN 2 预览
 
@@ -4622,3 +3834,113 @@ private struct 综合搜索预览: View {
     .预览环境()
 }
 #endif
+
+extension View {
+    /// 跨类型的类别页（角色、制作人员、会社）在标题下面写当前的作品类型；iOS 26 之前没有副标题
+    @ViewBuilder
+    func 搜索类别副标题(_ text: String?) -> some View {
+        if #available(iOS 26.0, *), let text {
+            navigationSubtitle(Text(verbatim: text))
+        } else {
+            self
+        }
+    }
+}
+
+/// 有搜索词时顶部的结果范围（和 Mac 的搜索范围相同）
+enum 搜索结果范围: Hashable {
+    case all, visualNovel, character, work(作品类型)
+
+    var 标题: String {
+        switch self {
+        case .all: String(localized: "全部")
+        case .visualNovel: 作品类型.visualNovel.localizedTitle
+        case .character: String(localized: "角色")
+        case let .work(type): type.localizedTitle
+        }
+    }
+}
+
+/// 搜索结果顶部的范围：横向排列的胶囊按钮，放不下时可以横向滚动（和“音乐”App 的搜索结果相同）
+private struct 搜索结果范围栏: View {
+    let 范围: [搜索结果范围]
+    @Binding var 选择: 搜索结果范围
+    var 左右边距: CGFloat = 16
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) {
+                    ForEach(范围, id: \.self) { item in
+                        Button {
+                            选择 = item
+                        } label: {
+                            Text(verbatim: item.标题)
+                                .padding(.horizontal, 4)
+                        }
+                        .modifier(搜索结果范围按钮样式(选中: item == 选择))
+                        .accessibilityAddTraits(item == 选择 ? .isSelected : [])
+                        .id(item)
+                    }
+                }
+                .padding(.horizontal, 左右边距)
+                .padding(.vertical, 8)
+            }
+            .scrollIndicators(.hidden)
+            .scrollClipDisabled()
+            // 选中被挡住一半的范围时把它整个滚进来
+            .onChange(of: 选择) { _, item in
+                withAnimation { proxy.scrollTo(item, anchor: .center) }
+            }
+        }
+    }
+}
+
+/// 选中与否用同一块液态玻璃，只改色调：换按钮样式（.glass ↔ .glassProminent）会重建按钮，玻璃的动画会被切断
+private struct 搜索结果范围按钮样式: ViewModifier {
+    let 选中: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content
+                .buttonStyle(.plain)
+                .font(.body.weight(.medium))
+                .foregroundStyle(选中 ? Color.white : Color.primary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .contentShape(.capsule)
+                .glassEffect(.regular.tint(选中 ? Color.accentColor : nil).interactive(), in: .capsule)
+                .animation(.smooth, value: 选中)
+        } else if 选中 {
+            content.buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+        } else {
+            content.buttonStyle(.bordered).buttonBorderShape(.capsule)
+        }
+    }
+}
+
+/// 轻点“取消”退出搜索时，系统先结束搜索、展开标题那一排，搜索词稍后才清空。
+/// 范围栏要等搜索词清空才消失，中间会和展开的标题短暂重叠，所以搜索一结束就先藏起来。
+/// 之后搜索词变了（重新搜索）再显示
+private struct 搜索结束时隐藏<Content: View>: View {
+    let 查询: String
+    @ViewBuilder let content: () -> Content
+
+    @Environment(\.isSearching) private var isSearching
+    @State private var 已结束 = false
+
+    var body: some View {
+        Group {
+            if !已结束 {
+                content()
+            }
+        }
+        .onChange(of: isSearching) { 原来, 现在 in
+            if 原来, !现在 { 已结束 = true }
+        }
+        .onChange(of: 查询) { _, _ in
+            已结束 = false
+        }
+    }
+}

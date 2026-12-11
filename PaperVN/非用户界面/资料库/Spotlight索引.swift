@@ -162,9 +162,9 @@ final class Spotlight索引 {
     private static func 显示标题(_ entry: 本地资料库条目) -> String {
         let defaults = UserDefaults.standard
         return entry.显示标题(
-            偏好: defaults.string(forKey: "preferredTitleLang").flatMap(标题语言.init) ?? .original,
-            回退: defaults.string(forKey: "fallbackTitleLang").flatMap(标题语言.init) ?? .original,
-            允许非官方: defaults.bool(forKey: "allowUnofficialTitles")
+            偏好: defaults.string(forKey: App设置键.preferredTitleLang).flatMap(标题语言.init) ?? .original,
+            回退: defaults.string(forKey: App设置键.fallbackTitleLang).flatMap(标题语言.init) ?? .original,
+            允许非官方: defaults.bool(forKey: App设置键.allowUnofficialTitles)
         ).text
     }
 
@@ -176,10 +176,10 @@ final class Spotlight索引 {
         let restricted = 内容安全限制判定.图片需要限制(
             sexual: image.sexual,
             violence: image.violence,
-            enabled: defaults.bool(forKey: "contentFilterEnabled"),
-            sexualThreshold: defaults.object(forKey: "sexualThreshold") as? Double ?? 0.8,
-            violenceThreshold: defaults.object(forKey: "violenceThreshold") as? Double ?? 1,
-            mode: defaults.string(forKey: "filterMode").flatMap(内容过滤模式.init) ?? .both
+            enabled: defaults.bool(forKey: App设置键.contentFilterEnabled),
+            sexualThreshold: defaults.object(forKey: App设置键.sexualThreshold) as? Double ?? 0.8,
+            violenceThreshold: defaults.object(forKey: App设置键.violenceThreshold) as? Double ?? 1,
+            mode: defaults.string(forKey: App设置键.filterMode).flatMap(内容过滤模式.init) ?? .both
         )
         return restricted ? nil : (image.thumbnail ?? image.url).flatMap(URL.init(string:))
     }
@@ -268,13 +268,18 @@ final class Spotlight索引 {
     }
 
     private nonisolated static func 读取缩略图(_ items: [索引项]) async -> [URL: Data] {
-        await withTaskGroup(of: (URL, Data?).self) { group in
-            for url in Set(items.compactMap(\.封面)) {
-                group.addTask { (url, await 缩略图(url)) }
-            }
+        let urls = Array(Set(items.compactMap(\.封面)))
+        return await withTaskGroup(of: (URL, Data?).self) { group in
+            var iterator = urls.makeIterator()
             var result: [URL: Data] = [:]
+            func enqueue() {
+                guard let next = iterator.next() else { return }
+                group.addTask { (next, await 缩略图(next)) }
+            }
+            for _ in 0..<4 { enqueue() }
             for await (url, data) in group {
                 result[url] = data
+                enqueue()
             }
             return result
         }
@@ -282,9 +287,7 @@ final class Spotlight索引 {
 
     /// 封面原图可能很大，缩小后再交给系统。
     private nonisolated static func 缩略图(_ url: URL) async -> Data? {
-        let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 20)
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200,
+        guard let data = try? await 作品封面.下载(url, cachePolicy: .returnCacheDataElseLoad),
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                   kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -314,7 +317,7 @@ final class Spotlight索引 {
     }
 
     private static func 读取记录() -> 写入记录 {
-        guard let data = try? Data(contentsOf: 记录地址),
+        guard let data = try? 本地数据加密.读取缓存(记录地址),
               let record = try? JSONDecoder().decode(写入记录.self, from: data)
         else { return .init() }
         return record
@@ -326,7 +329,7 @@ final class Spotlight索引 {
             at: 记录地址.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
-        try? data.write(to: 记录地址, options: .atomic)
+        try? 本地数据加密.写入缓存(data, 到: 记录地址)
     }
 }
 

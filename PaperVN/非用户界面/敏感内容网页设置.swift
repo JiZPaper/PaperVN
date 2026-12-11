@@ -130,6 +130,8 @@ enum 敏感内容网页设置 {
 private enum 设备密钥存储 {
     private static let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
+        // macOS 也用与 iOS 相同的数据保护钥匙串，不用旧式登录钥匙串（会弹出授权框）；iOS 上此键无影响
+        kSecUseDataProtectionKeychain as String: true,
         kSecAttrService as String: "com.jizpaper.PaperVN",
         kSecAttrAccount as String: "contentSafetyDeviceSecret",
     ]

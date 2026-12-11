@@ -106,10 +106,10 @@ struct 资料库滚动位置气泡: View {
     /// 最后一次按住的位置，松手淡出时停在这里
     @State private var 气泡y: CGFloat = 0
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @AppStorage("contentFilterEnabled") private var contentFilterEnabled = false
-    @AppStorage("sexualThreshold") private var sexualThreshold: Double = 0.8
-    @AppStorage("violenceThreshold") private var violenceThreshold: Double = 1
-    @AppStorage("filterMode") private var filterMode: 内容过滤模式 = .both
+    @AppStorage(App设置键.contentFilterEnabled) private var contentFilterEnabled = false
+    @AppStorage(App设置键.sexualThreshold) private var sexualThreshold: Double = 0.8
+    @AppStorage(App设置键.violenceThreshold) private var violenceThreshold: Double = 1
+    @AppStorage(App设置键.filterMode) private var filterMode: 内容过滤模式 = .both
 
     private let 气泡高度: CGFloat = 60
 

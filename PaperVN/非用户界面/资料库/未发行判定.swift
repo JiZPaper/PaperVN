@@ -111,7 +111,6 @@ nonisolated enum 未发行判定 {
                     rest.append(target)
                 }
             }
-            if !pending.isEmpty { try? await Task.sleep(for: .milliseconds(800)) }
         }
 
         // AniList 上没有的：MAL（用 Client ID，不需要登录）
@@ -158,7 +157,8 @@ nonisolated enum 未发行判定 {
               ma: Page(perPage: 50) { media(id_in: $ma, type: MANGA) { id idMal status } }
             }
             """,
-            variables: ["am": 动画MAL, "aa": 动画AniList, "mm": 书籍MAL, "ma": 书籍AniList]
+            variables: ["am": 动画MAL, "aa": 动画AniList, "mm": 书籍MAL, "ma": 书籍AniList],
+            后台: true
         ), let decoded = try? JSONDecoder().decode(响应.self, from: data) else { return nil }
         func 表(_ byMAL: 响应.页?, _ byAniList: 响应.页?) -> 状态表 {
             var mal: [Int: String] = [:], aniList: [Int: String] = [:]

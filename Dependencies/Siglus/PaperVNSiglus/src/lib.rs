@@ -8,6 +8,9 @@ use std::path::Path;
 // 让 game_launcher 的 siglus_* / game_* 接口留在静态库里
 pub use game_launcher;
 
+/// macOS 版的画面宿主（接口名和 iOS 版相同）
+mod mac_host;
+
 /// 0：不需要密钥或 key.toml 里的密钥可用，可以直接开始；1：缺少可用的密钥；2：文件无效。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn papervn_siglus_key_status(project_dir_utf8: *const c_char) -> i32 {

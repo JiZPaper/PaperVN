@@ -2,7 +2,6 @@ import Foundation
 import ZIPFoundation
 
 nonisolated enum VNDB简介翻译模式: String, CaseIterable, Identifiable, Sendable {
-    case automaticOnDevice
     case openSourceFetch
     case openSourceOffline
 
@@ -12,8 +11,6 @@ nonisolated enum VNDB简介翻译模式: String, CaseIterable, Identifiable, Sen
 
     var title: String {
         switch self {
-        case .automaticOnDevice:
-            String(localized: "设备端模型")
         case .openSourceFetch:
             String(localized: "开源项目（获取）")
         case .openSourceOffline:
@@ -22,13 +19,34 @@ nonisolated enum VNDB简介翻译模式: String, CaseIterable, Identifiable, Sen
     }
 
     static var current: Self {
-        guard let value = UserDefaults.standard.string(forKey: 设置键),
-              let mode = Self(rawValue: value) else {
-            return UserDefaults.standard.bool(
-                forKey: VNDB简介人工翻译.完整下载设置键
-            ) ? .openSourceOffline : .openSourceFetch
+        if let value = UserDefaults.standard.string(forKey: 设置键) {
+            if let mode = Self(rawValue: value) {
+                return mode
+            }
+            // 旧版“设备端模型”已移除，统一回退到“开源项目（获取）”
+            if value == "automaticOnDevice" {
+                return .openSourceFetch
+            }
         }
-        return mode
+        return UserDefaults.standard.bool(
+            forKey: VNDB简介人工翻译.完整下载设置键
+        ) ? .openSourceOffline : .openSourceFetch
+    }
+}
+
+/// “语言与地区”中“简介”分组的动态说明，仅在选择日语或韩语时显示。
+nonisolated enum 简介翻译设置说明 {
+    static func 文本(
+        language: 简介翻译语言
+    ) -> LocalizedStringResource? {
+        switch language {
+        case .japanese:
+            return "Annict简介可用时将覆盖此设置。"
+        case .korean:
+            return "开源项目暂无韩语译文，当前使用设备端模型自动翻译。"
+        case .simplifiedChinese, .traditionalChinese, .english:
+            return nil
+        }
     }
 }
 
@@ -593,18 +611,12 @@ nonisolated enum VNDB简介人工翻译 {
         type: VNDB简介条目类型,
         language: 简介翻译语言
     ) async -> VNDB简介译文缓存结果 {
-        let currentMode = VNDB简介翻译模式.current
-        let mode: VNDB简介翻译模式
-        if currentMode != .automaticOnDevice {
-            mode = currentMode
-        } else {
-            mode = 已有完整下载 ? .openSourceOffline : .openSourceFetch
-        }
+        guard language.需要翻译 else { return .missing }
         return await 译文结果(
             for: id,
             type: type,
             language: language,
-            mode: mode
+            mode: VNDB简介翻译模式.current
         )
     }
 
@@ -614,6 +626,7 @@ nonisolated enum VNDB简介人工翻译 {
         language: 简介翻译语言,
         mode: VNDB简介翻译模式? = nil
     ) async -> VNDB简介译文缓存结果 {
+        guard language.需要翻译 else { return .missing }
         let resolvedMode = mode ?? VNDB简介翻译模式.current
         let cacheKey = translationCacheKey(
             for: id,
@@ -631,8 +644,6 @@ nonisolated enum VNDB简介人工翻译 {
 
         let result: VNDB简介译文缓存结果
         switch resolvedMode {
-        case .automaticOnDevice:
-            return .missing
         case .openSourceOffline:
             guard 已有完整下载 else { return .missing }
             let translationsRoot = 完整下载根目录
@@ -731,8 +742,8 @@ nonisolated enum VNDB简介人工翻译 {
         language: 简介翻译语言,
         mode: VNDB简介翻译模式? = nil
     ) -> VNDB简介译文缓存结果 {
+        guard language.需要翻译 else { return .missing }
         let resolvedMode = mode ?? VNDB简介翻译模式.current
-        guard resolvedMode != .automaticOnDevice else { return .missing }
 
         let cacheKey = translationCacheKey(
             for: id,

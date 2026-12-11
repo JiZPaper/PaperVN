@@ -51,8 +51,18 @@ final class 作品推荐中心 {
     private var 作品信息缓存: [String: 作品搜索结果] = [:]
     private var 视觉小说信息缓存: [String: 探索视觉小说] = [:]
 
-    /// 搜索用的偏好分数：资料库所有者与修订号相同时复用。
-    private var 偏好缓存: (key: String, scores: [Float]?)?
+    /// 视觉小说卡片摘要磁盘缓存（30 天，补齐本地名称库未收录的 ~10% 条目后持久化，避免二次联网）。
+    private struct 视觉小说磁盘缓存条目: Codable {
+        let savedAt: Date
+        let item: 探索视觉小说
+    }
+
+    private var 视觉小说磁盘缓存已载入 = false
+    private var 视觉小说磁盘缓存: [String: 视觉小说磁盘缓存条目] = [:]
+    private static let 视觉小说摘要缓存有效期: TimeInterval = 30 * 86_400
+
+    /// 搜索与详情“相关”共用的资料库偏好快照：资料库所有者与修订号相同时复用，免去重复 ALS 求解。
+    private var 偏好缓存: (key: String, task: Task<作品推荐模型.资料库偏好快照?, Never>)?
 
     /// 详情页“相关”推荐多少部。
     nonisolated static let 相关数量 = 12
@@ -68,6 +78,16 @@ final class 作品推荐中心 {
             .appendingPathComponent("PaperVNWorkRecommendations.json")
     }
 
+    private static var 视觉小说摘要缓存地址: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("PaperVNRelatedVNSummaries.json")
+    }
+
+    /// 启动时后台预热推荐模型（iOS 与 macOS 共用），避免第一次打开详情页才开始解压 21MB 模型文件。
+    func 预热() async {
+        _ = await 模型()
+    }
+
     private struct 缓存: Codable {
         let owner: String
         let result: 为你推荐结果
@@ -76,6 +96,7 @@ final class 作品推荐中心 {
     /// 下载了模型更新或删除了更新后调用，下次推荐时重新读取。
     func 模型文件已变更() {
         模型任务 = nil
+        偏好缓存 = nil
         相关推荐缓存 = [:]
     }
 
@@ -100,23 +121,32 @@ final class 作品推荐中心 {
         }
     }
 
+    /// 复用同一份资料库偏好快照，搜索和详情页“相关”共用，避免反复重算 192×192 Cholesky 与全量点积。
+    private func 资料库偏好快照(model: 作品推荐模型, library: 本地资料库) async -> 作品推荐模型.资料库偏好快照? {
+        guard 为你推荐设置.已启用, !library.条目.isEmpty else { return nil }
+        let cacheKey = "\(library.所有者 ?? "")|\(library.修订号)|\(model.标识)"
+        let task: Task<作品推荐模型.资料库偏好快照?, Never>
+        if let cached = 偏好缓存, cached.key == cacheKey {
+            task = cached.task
+        } else {
+            let feedback = Self.反馈(library)
+            task = Task.detached(priority: .userInitiated) {
+                model.计算资料库偏好快照(资料库: feedback)
+            }
+            偏好缓存 = (cacheKey, task)
+        }
+        return await task.value
+    }
+
     /// 搜索按相关程度排序时参考的偏好：`编号`（智能搜索的作品编号，“a5114”“v17”）→ 这个资料库对它的推荐分数，
     /// 每类标准化（平均 0、标准差 1）。没有资料库、关闭“为你推荐”或作品不在模型里时不包含。
     func 偏好分数(编号 keys: [String]) async -> [String: Float] {
         guard 为你推荐设置.已启用, !keys.isEmpty else { return [:] }
         let library = 本地资料库.shared
         await library.等待载入()
-        guard !library.条目.isEmpty, let model = await 模型() else { return [:] }
-        let cacheKey = "\(library.所有者 ?? "")|\(library.修订号)|\(model.标识)"
-        let scores: [Float]?
-        if let cached = 偏好缓存, cached.key == cacheKey {
-            scores = cached.scores
-        } else {
-            let feedback = Self.反馈(library)
-            scores = await Task.detached(priority: .userInitiated) { model.偏好分数(资料库: feedback) }.value
-            偏好缓存 = (cacheKey, scores)
-        }
-        guard let scores else { return [:] }
+        guard !library.条目.isEmpty, let model = await 模型(),
+              let snapshot = await 资料库偏好快照(model: model, library: library) else { return [:] }
+        let scores = snapshot.偏好分数
         var result: [String: Float] = [:]
         for key in keys {
             if let index = model.下标[key.lowercased()] { result[key] = scores[index] }
@@ -138,7 +168,7 @@ final class 作品推荐中心 {
 
     /// 上一次算好的推荐（同一个资料库）。模型更新后也继续使用，算出新结果前先显示，标题和封面也能复用。
     func 已缓存推荐() -> 为你推荐结果 {
-        guard let data = try? Data(contentsOf: Self.缓存地址),
+        guard let data = try? 本地数据加密.读取缓存(Self.缓存地址),
               let cache = try? JSONDecoder().decode(缓存.self, from: data),
               cache.owner == 本地资料库.shared.所有者 ?? "" else { return 为你推荐结果() }
         return cache.result
@@ -182,13 +212,9 @@ final class 作品推荐中心 {
         let missingVisualNovels = visualNovelScores.map(\.编号).filter { visualNovels[$0] == nil }
         var visualNovelsFailed = false
         if !missingVisualNovels.isEmpty {
-            do {
-                for item in try await VNDB探索服务.shared.视觉小说(编号: missingVisualNovels) {
-                    visualNovels[item.id] = item
-                }
-            } catch {
-                visualNovelsFailed = true
-            }
+            let (resolved, hadFailure) = await 补齐视觉小说摘要(missingVisualNovels)
+            visualNovels.merge(resolved) { _, new in new }
+            visualNovelsFailed = hadFailure
         }
         // 取消时网络请求会失败，不能当成读取失败
         try Task.checkCancellation()
@@ -215,7 +241,7 @@ final class 作品推荐中心 {
         if result.isEmpty { throw 作品推荐模型错误.无法读取作品信息 }
         if !worksFailed, !visualNovelsFailed,
            let data = try? JSONEncoder().encode(缓存(owner: library.所有者 ?? "", result: result)) {
-            try? data.write(to: Self.缓存地址, options: .atomic)
+            try? 本地数据加密.写入缓存(data, 到: Self.缓存地址)
         }
         return result
     }
@@ -234,10 +260,17 @@ final class 作品推荐中心 {
             模型任务 = nil
             return []
         }
-        // 关闭“为你推荐”时不参考资料库
-        let feedback = 为你推荐设置.已启用 ? Self.反馈(library) : []
+        // 复用已缓存的资料库偏好快照，避免每次进入详情页都重做全量 ALS 召回
+        let snapshot = await 资料库偏好快照(model: model, library: library)
         let scores = await Task.detached(priority: .userInitiated) {
-            model.相关推荐(作品: candidates, 资料库: feedback, 类型: type, 包含成人内容: 包含成人内容, 数量: Self.相关数量)
+            model.相关推荐(
+                作品: candidates,
+                资料库: [],
+                类型: type,
+                包含成人内容: 包含成人内容,
+                数量: Self.相关数量,
+                已缓存偏好: snapshot
+            )
         }.value
         guard !scores.isEmpty, !Task.isCancelled else { return [] }
 
@@ -246,13 +279,8 @@ final class 作品推荐中心 {
         if type == .visualNovel {
             let missing = keys.filter { 视觉小说信息缓存[$0] == nil }
             if !missing.isEmpty {
-                do {
-                    for item in try await VNDB探索服务.shared.视觉小说(编号: missing) {
-                        视觉小说信息缓存[item.id] = item
-                    }
-                } catch {
-                    failed = true
-                }
+                let (_, hadFailure) = await 补齐视觉小说摘要(missing)
+                failed = hadFailure
             }
         } else {
             let missing = keys.filter { 作品信息缓存[$0] == nil }
@@ -265,8 +293,98 @@ final class 作品推荐中心 {
         let result: [相关推荐项] = keys.compactMap { key in
             type == .visualNovel ? 视觉小说信息缓存[key].map { .视觉小说($0) } : 作品信息缓存[key].map { .作品($0) }
         }
-        // 读不到的作品下次再试；全部读到时才缓存
-        if !failed, result.count == keys.count { 相关推荐缓存[cacheKey] = result }
+        if !failed, !result.isEmpty { 相关推荐缓存[cacheKey] = result }
         return result
+    }
+
+    /// 批量补齐视觉小说卡片摘要（标题 + 封面 + 评分）：
+    /// 1. 先查内存缓存与 30 天磁盘缓存；
+    /// 2. 未命中的优先读本地 `PaperVNNames.pvsn` 名称库（约 89.5% 可推荐视觉小说零网络即刻命中）；
+    /// 3. 仅对剩余少量未收录条目走轻量 `VNDB服务.fetchVisualNovelSummaries`（不进入探索服务的全局串行队列）。
+    private func 补齐视觉小说摘要(_ ids: [String]) async -> ([String: 探索视觉小说], Bool) {
+        await 确保视觉小说磁盘缓存已载入()
+        var resolved: [String: 探索视觉小说] = [:]
+        var missing: [String] = []
+        var seen: Set<String> = []
+        for id in ids where seen.insert(id).inserted {
+            if let cached = 视觉小说信息缓存[id] {
+                resolved[id] = cached
+            } else {
+                missing.append(id)
+            }
+        }
+        guard !missing.isEmpty else { return (resolved, false) }
+
+        // 第一层：查本地 PaperVNNames.pvsn（零网络延迟）
+        let localData = await 智能搜索引擎.shared.详情(missing)
+        if !localData.isEmpty {
+            let decoder = JSONDecoder()
+            var stillMissing: [String] = []
+            for id in missing {
+                if let data = localData[id],
+                   let vn = try? decoder.decode(探索视觉小说.self, from: data) {
+                    视觉小说信息缓存[id] = vn
+                    resolved[id] = vn
+                } else {
+                    stillMissing.append(id)
+                }
+            }
+            missing = stillMissing
+        }
+
+        guard !missing.isEmpty else { return (resolved, false) }
+
+        // 第二层：仅对极少数未收录条目发一次轻量 VNDB 批量请求
+        var failed = false
+        do {
+            let fetched = try await VNDB服务.shared.fetchVisualNovelSummaries(ids: missing)
+            for item in fetched {
+                视觉小说信息缓存[item.id] = item
+                resolved[item.id] = item
+            }
+            保存视觉小说磁盘缓存(fetched)
+        } catch {
+            failed = true
+        }
+        return (resolved, failed)
+    }
+
+    private func 确保视觉小说磁盘缓存已载入() async {
+        guard !视觉小说磁盘缓存已载入 else { return }
+        视觉小说磁盘缓存已载入 = true
+        let url = Self.视觉小说摘要缓存地址
+        let lifetime = Self.视觉小说摘要缓存有效期
+        let loaded = await Task.detached(priority: .utility) { () -> [String: 视觉小说磁盘缓存条目] in
+            guard let data = try? Data(contentsOf: url),
+                  let decoded = try? JSONDecoder().decode([String: 视觉小说磁盘缓存条目].self, from: data) else {
+                return [:]
+            }
+            let now = Date()
+            return decoded.filter { now.timeIntervalSince($0.value.savedAt) < lifetime }
+        }.value
+        for (id, entry) in loaded {
+            视觉小说磁盘缓存[id] = entry
+            if 视觉小说信息缓存[id] == nil {
+                视觉小说信息缓存[id] = entry.item
+            }
+        }
+    }
+
+    private func 保存视觉小说磁盘缓存(_ items: [探索视觉小说]) {
+        guard !items.isEmpty else { return }
+        let now = Date()
+        for item in items {
+            视觉小说磁盘缓存[item.id] = 视觉小说磁盘缓存条目(savedAt: now, item: item)
+        }
+        if 视觉小说磁盘缓存.count > 1200 {
+            let kept = 视觉小说磁盘缓存.sorted { $0.value.savedAt > $1.value.savedAt }.prefix(1200)
+            视觉小说磁盘缓存 = Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) })
+        }
+        let snapshot = 视觉小说磁盘缓存
+        let url = Self.视觉小说摘要缓存地址
+        Task.detached(priority: .utility) {
+            guard let data = try? JSONEncoder().encode(snapshot) else { return }
+            try? data.write(to: url, options: .atomic)
+        }
     }
 }

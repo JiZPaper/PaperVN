@@ -52,8 +52,6 @@ struct 编辑页面游戏文件夹区域: View {
             }
         } header: {
             Text("模拟器")
-        } footer: {
-            Text(说明(record))
         }
         .fileImporter(isPresented: $显示选择, allowedContentTypes: [.folder]) { result in
             guard case .success(let url) = result else { return }
@@ -75,18 +73,5 @@ struct 编辑页面游戏文件夹区域: View {
         } message: {
             Text(verbatim: 错误 ?? "")
         }
-    }
-
-    private func 说明(_ record: 视觉小说文件夹记录?) -> String {
-        guard let record else {
-            return String(localized: "添加此视觉小说的文件夹后，可以在PaperVN中运行。文件夹只保存在此设备上。")
-        }
-        guard let engine = record.识别?.引擎 else {
-            return String(localized: "无法识别此文件夹中的视觉小说。")
-        }
-        if engine.可运行 {
-            return String(localized: "文件夹只保存在此设备上。")
-        }
-        return String(format: String(localized: "PaperVN暂不支持运行使用%@的视觉小说。"), engine.名称)
     }
 }

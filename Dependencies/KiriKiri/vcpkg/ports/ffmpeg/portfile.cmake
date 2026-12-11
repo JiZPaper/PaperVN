@@ -34,7 +34,8 @@ elseif(VCPKG_TARGET_IS_UWP)
 elseif(VCPKG_TARGET_IS_WINDOWS)
     string(APPEND OPTIONS " --target-os=win32 --enable-w32threads --enable-d3d11va --enable-dxva2 --disable-libvpx")
 elseif(VCPKG_TARGET_IS_OSX)
-    string(APPEND OPTIONS " --target-os=darwin --enable-audiotoolbox --enable-videotoolbox")
+    # PaperVN：VDA（VideoDecodeAcceleration）早已从 macOS 删除，自动检测到也链接不上
+    string(APPEND OPTIONS " --target-os=darwin --enable-audiotoolbox --enable-videotoolbox --disable-vda")
 elseif(VCPKG_TARGET_IS_IOS)
     # PaperVN：交叉编译要指定 target-os
     string(APPEND OPTIONS " --target-os=darwin --enable-videotoolbox --enable-audiotoolbox")

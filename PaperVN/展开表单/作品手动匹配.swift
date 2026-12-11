@@ -7,20 +7,30 @@ struct 未匹配作品页面: View {
     @ObservedObject private var library = 本地资料库.shared
 
     var body: some View {
-        let works = sync.未匹配作品[平台] ?? []
+        let works = sync.全部未匹配作品[平台] ?? []
         let entries = library.动画漫画条目
         List {
             if !works.isEmpty {
-                Section {
-                    ForEach(works) { work in
-                        NavigationLink {
-                            作品手动匹配页面(作品: work, 平台: 平台)
-                        } label: {
-                            未匹配作品行(作品: work, 条目: entries[work.键])
+                if 平台 == .potatoVN {
+                    // PotatoVN 的游戏对应不到视觉小说，没有可以手动匹配的平台，也不发送给PaperVN
+                    Section {
+                        ForEach(works) { work in
+                            // 对应不到作品，不一定是视觉小说，不显示类型
+                            未匹配作品行(作品: work, 条目: nil, 显示类型: false)
                         }
                     }
-                } footer: {
-                    Text("这些作品在\(平台.localizedTitle)上找不到，已匿名发送给PaperVN以改进作品匹配。")
+                } else {
+                    Section {
+                        ForEach(works) { work in
+                            NavigationLink {
+                                作品手动匹配页面(作品: work, 平台: 平台)
+                            } label: {
+                                未匹配作品行(作品: work, 条目: entries[work.键])
+                            }
+                        }
+                    } footer: {
+                        Text("这些作品在\(平台.localizedTitle)上找不到，已匿名发送给PaperVN以改进作品匹配。")
+                    }
                 }
             }
         }
@@ -39,6 +49,7 @@ struct 未匹配作品页面: View {
 private struct 未匹配作品行: View {
     let 作品: 未匹配作品
     let 条目: 本地资料库条目?
+    var 显示类型 = true
 
     var body: some View {
         if let 条目 {
@@ -48,9 +59,11 @@ private struct 未匹配作品行: View {
                 // 不知道标题的语言：用系统字体的中等字重，和资料库列表里的中文标题一致
                 多语言列表文本(文本: 作品.标题, isJapanese: false, 层级: .主标题, 系统字体粗细: .medium)
                     .lineLimit(2)
-                Text(作品.类型.localizedTitle)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                if 显示类型 {
+                    Text(作品.类型.localizedTitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -161,7 +174,7 @@ private struct 匹配候选行: View {
     let 候选: 匹配候选
     let 平台: 资料库平台
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @AppStorage("allowUnofficialTitles") private var allowUnofficialTitles = false
+    @AppStorage(App设置键.allowUnofficialTitles) private var allowUnofficialTitles = false
 
     var body: some View {
         HStack(spacing: 12) {

@@ -24,8 +24,12 @@ TMDB（只有动画）
 用法：
   python3 Tools/构建作品映射.py download <数据目录>   下载 arm、bangumi-data、anime-offline-database、
                                                      Bangumi Archive 和 AniList 的数据（AniList 约 1 小时，可断点续传）
-  python3 Tools/构建作品映射.py build <数据目录>      生成映射文件（最后会补上中文名）
+  python3 Tools/构建作品映射.py build <数据目录> <修改记录>
+                                                     生成映射文件（最后会补上中文名）。修改记录是服务器上的
+                                                     work-map-meta.json，人工校正从里面读；生成结果用
+                                                     PaperVN服务/deploy/vps/deploy-workmap.sh 合并进服务器上的映射（不要直接发布）
   python3 Tools/构建作品映射.py chinese <数据目录>    只给现有的映射文件补上 Bangumi 主条目的简体中文名
+  python3 Tools/构建作品映射.py refresh <数据目录>    每日重建前更新数据（见 refresh 的说明；日本服务器的每日任务用）
 """
 
 import base64
@@ -44,8 +48,43 @@ import zipfile
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "PaperVN" / "Resources" / "PaperVNWorkMap.json"
 VN_CONNECTOR = ROOT / "PaperVN" / "Resources" / "vndb_id_connector.json"
-# 人工核对过的校正（审计时逐条确认），优先于所有自动规则：Bangumi 条目 → MAL ID，null 表示这个条目不对应任何 MAL 作品
-CORRECTIONS = ROOT / "Tools" / "作品映射人工校正.json"
+# 人工核对过的校正（审计时逐条确认），优先于所有自动规则。服务器上的作品映射是唯一来源（PaperVN服务/deploy/vps/work-map.mjs），
+# 校正记在服务器的修改记录（work-map-meta.json，by 为 "correction" 的几条）里；deploy-workmap.sh 先把它拉下来，build 时传入。
+# 仓库里不再放校正文件。
+CORRECTIONS = {"anime": {}, "manga": {}, "annict": {}, "split": {}}
+
+
+def load_corrections(path):
+    """服务器的修改记录 → 生成规则用的校正：Bangumi 条目 → MAL ID、Annict 作品 → MAL ID（None 表示不对应），以及 MAL 拆分。"""
+    meta = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    result = {"anime": {}, "manga": {}, "annict": {}, "split": {}}
+    for edit in meta.get("edits", []):
+        if edit.get("by") != "correction":
+            continue
+        kind, group = edit.get("kind"), "anime" if edit.get("type") == "anime" else "manga"
+        if kind == "assign" and edit.get("platform") == "bangumi":
+            result[group][str(edit["id"])] = int(edit["to"]["myAnimeList"])
+        elif kind == "unlink" and edit.get("platform") == "bangumi":
+            result[group][str(edit["id"])] = None
+        elif kind == "group" and "annict" in edit.get("ids", {}):
+            result["annict"][str(edit["ids"]["annict"])] = int(edit["ids"]["myAnimeList"])
+        elif kind == "separate" and edit.get("platform") == "annict":
+            result["annict"][str(edit["id"])] = None
+        elif kind == "split":
+            parts = []
+            for part in edit["parts"]:
+                ids = part.get("ids", {})
+                item = {"episodes": part["episodes"], "title": part["title"]}
+                for name, key in (("aniList", "anilist"), ("annict", "annict"), ("bangumi", "bangumi")):
+                    if ids.get(name):
+                        item[key] = int(ids[name])
+                if ids.get("tmdb"):
+                    item["tmdb"] = ids["tmdb"]
+                if part.get("mal"):
+                    item["mal"] = True
+                parts.append(item)
+            result["split"][str(edit["platformID"])] = parts
+    return result
 
 # Bangumi 关联类型（bangumi/common subject_relations.yml）
 BGM_ANIME_SUMMARY, BGM_ANIME_SIDE_STORY, BGM_ANIME_MAIN_STORY = 4, 6, 12
@@ -178,6 +217,81 @@ def download(directory):
     fetch_anilist(directory)
 
 
+def refresh(directory):
+    """每日重建前更新数据（日本服务器的 papervn-workmap-daily 用）。下载完整、能读取后才替换原来的文件，
+    中途失败时原来的数据不变：
+    - arm、bangumi-data、anime-offline-database 每天下载；
+    - Bangumi Archive 每周导出一次，只在有新的导出时下载，解出条目和关联后删掉压缩包；
+    - Wikidata 的 MAL↔TMDB 对应每周更新一次；
+    - AniList 全部重新读取（约 1 小时，续作关系、格式也会更新），作品数比原来少很多时不替换。"""
+    import os
+    import subprocess
+    directory.mkdir(parents=True, exist_ok=True)
+
+    def replace(name, url, timeout=600):
+        temp = directory / f"{name}.download"
+        fetch(url, temp, timeout=timeout)
+        json.loads(temp.read_text(encoding="utf-8"))  # 确认是完整的 JSON
+        os.replace(temp, directory / name)
+
+    print("arm", flush=True)
+    replace("arm.json", "https://raw.githubusercontent.com/kawaiioverflow/arm/master/arm.json")
+    print("bangumi-data", flush=True)
+    with urllib.request.urlopen("https://registry.npmjs.org/bangumi-data/latest", timeout=60) as response:
+        version = json.load(response)["version"]
+    replace("bangumi-data.json", f"https://cdn.jsdelivr.net/npm/bangumi-data@{version}/dist/data.json")
+    print("anime-offline-database", flush=True)
+    replace("aod.json", "https://github.com/manami-project/anime-offline-database/releases/latest/download/anime-offline-database-minified.json",
+            timeout=1800)
+
+    with urllib.request.urlopen("https://raw.githubusercontent.com/bangumi/Archive/master/aux/latest.json", timeout=60) as response:
+        latest = json.load(response)
+    stamp = directory / "bangumi-dump.version"
+    if not stamp.exists() or stamp.read_text().strip() != latest["browser_download_url"]:
+        print("Bangumi Archive（有新的导出）", flush=True)
+        archive_path = directory / "bangumi-dump.zip"
+        fetch(latest["browser_download_url"], archive_path, timeout=3600)
+        (directory / "bgm").mkdir(exist_ok=True)
+        with zipfile.ZipFile(archive_path) as archive:
+            for name in ("subject.jsonlines", "subject-relations.jsonlines"):
+                with archive.open(name) as source, open(directory / "bgm" / f"{name}.download", "wb") as target:
+                    while chunk := source.read(1 << 20):
+                        target.write(chunk)
+        for name in ("subject.jsonlines", "subject-relations.jsonlines"):
+            os.replace(directory / "bgm" / f"{name}.download", directory / "bgm" / name)
+        archive_path.unlink()
+        stamp.write_text(latest["browser_download_url"])
+
+    week = 6 * 24 * 3600
+    for name, prop in (("wikidata-tmdb-tv.json", "P4983"), ("wikidata-tmdb-movie.json", "P4947")):
+        path = directory / name
+        if path.exists() and time.time() - path.stat().st_mtime < week:
+            continue
+        print(f"Wikidata {name}", flush=True)
+        query = f"SELECT ?mal ?x WHERE {{ ?item wdt:P4086 ?mal . ?item wdt:{prop} ?x . }}"
+        temp = directory / f"{name}.download"
+        subprocess.run(["curl", "-s", "-m", "300", "-G", "-A", "PaperVN-Tools", "--data-urlencode", "format=json",
+                        "--data-urlencode", f"query={query}", "https://query.wikidata.org/sparql", "-o", str(temp)], check=True)
+        json.loads(temp.read_text(encoding="utf-8"))
+        os.replace(temp, path)
+
+    print("AniList（约 1 小时）", flush=True)
+    staging = directory / "anilist-staging"
+    staging.mkdir(exist_ok=True)
+    fetch_anilist(staging)
+    def count(path):
+        # 按不重复的作品数比较：续传时可能写下重复的行
+        return len({json.loads(line)["id"] for line in open(path, encoding="utf-8")}) if path.exists() else 0
+
+    for name in ("anilist-anime.jsonl", "anilist-manga.jsonl"):
+        new, old = count(staging / name), count(directory / name)
+        if new < old * 0.98:
+            raise SystemExit(f"AniList {name} 只读到 {new} 条，原来有 {old} 条，不替换")
+    for name in ("anilist-anime.jsonl", "anilist-manga.jsonl"):
+        os.replace(staging / name, directory / name)
+    (staging / "anilist-window.state").unlink(missing_ok=True)
+
+
 # MARK: 读取
 
 TITLE_PREFIXES = ("映画", "劇場版", "剧场版", "电影", "電影", "tvアニメ", "the movie")
@@ -256,6 +370,9 @@ class Works:
         self.tmdb_no_write = set()  # 和别的作品共用一个 TMDB 条目、不写入 TMDB 的作品下标
         self.series = {}  # 下标 → 所属系列（取系列里下标最小的作品）
         self.split = {}  # MAL ID → [(下标, 集数, 原名, 罗马字, 英文, 原名语言), …]：MAL 把几部作品记成一个条目，按集数依次分给这几部作品
+        self.specials = {}  # 特别篇的下标 → 正篇的下标（见 infer_specials）
+        self.folded_parent = {}  # Annict 并在正篇里的特别篇 → 正篇（infer_specials 的来源之一）
+        self.specials_review = []  # 特别篇判定的明细，后台“特别篇”审核用（不进映射）
 
     def add(self, key, mal=None, anilist=None, annict=None):
         if key in self.index:
@@ -290,7 +407,9 @@ class Works:
 
     def json(self, keep=lambda row: True):
         """keep 为假的作品不写入（附属条目指向的作品始终保留）。下标随之重新编号。"""
-        needed = {index for _, _, index in self.attached} | {index for parts in self.split.values() for index, *_ in parts}
+        # 系列里的作品也要保留（漫画只写入有 Bangumi 条目的作品，但没有 Bangumi 条目的续作也要叠在一起）
+        needed = ({index for _, _, index in self.attached} | {index for parts in self.split.values() for index, *_ in parts}
+                  | set(self.series) | set(self.specials) | set(self.specials.values()))
         kept = [index for index, row in enumerate(self.rows) if index in needed or keep(row)]
         renumber = {old: new for new, old in enumerate(kept)}
         # 附属条目按平台写成扁平的数字数组 [ID, 作品下标, ID, 作品下标, …]，Bangumi 单行本有十几万条，这样体积小得多
@@ -316,6 +435,11 @@ class Works:
             # 标题属于各部作品自己（MAL 条目的标题是几部合在一起的），资料库和详情页都用它
             document["split"] = {"myAnimeList": {str(mal): [[renumber[index], *rest] for index, *rest in parts]
                                                  for mal, parts in sorted(self.split.items())}}
+        if self.specials:
+            # [特别篇下标, 正篇下标, …]：资料库“与正篇合并显示”时把特别篇放在正篇里
+            document["specials"] = [value for index, parent in sorted(self.specials.items())
+                                    if index in renumber and parent in renumber
+                                    for value in (renumber[index], renumber[parent])]
         if self.series:
             # [作品下标, 系列下标, …]：系列下标是同一系列里下标最小的作品
             document["series"] = [value for index, root in sorted(self.series.items())
@@ -464,7 +588,7 @@ def build_anime(directory, stats):
     anilist_by_mal = {media["idMal"]: media for media in anilist.values() if media.get("idMal")}
 
     # 1. Annict 作品（arm 中 Annict 与 MAL 一一对应）。Annict 自己记错 MAL ID 的，按人工校正改正（null 表示 MAL 上没有对应的作品）
-    annict_corrections = json.load(open(CORRECTIONS)).get("annict", {}) if CORRECTIONS.exists() else {}
+    annict_corrections = CORRECTIONS["annict"]
     corrected = 0
     for row in arm:
         annict, mal = row.get("annict_id"), row.get("mal_id")
@@ -495,7 +619,7 @@ def build_anime(directory, stats):
     # 1b. MAL 把几部作品记成一个条目（分成几集）的：按 Annict（Annict 上没有的按 AniList）拆开，每一部是一部作品，
     # MAL 条目按集数依次分给它们。arm 没有收录的作品在这里补上，AniList、Bangumi、TMDB 条目也直接指定，免得之后被当成另一部作品或对到别处。
     # 标着 "mal": true 的那一部拥有 MAL 条目本身（编号为 mal-anime:…），映射里还没有它时用这个编号建立
-    for mal, parts in (json.load(open(CORRECTIONS)).get("split", {}) if CORRECTIONS.exists() else {}).items():
+    for mal, parts in CORRECTIONS["split"].items():
         split = []
         for part in parts:
             annict, ani = part.get("annict"), part.get("anilist")
@@ -545,19 +669,18 @@ def build_anime(directory, stats):
                 continue
         key = f"mal-anime:{mal}" if mal else f"aniList-anime:{media['id']}"
         works.add(key, mal=mal, anilist=media["id"])
-    # 动画按 Annict 划分作品：Annict 把这些 Special 并在正篇的话里，所以 MAL、AniList 上单独的 Special 条目
-    # 是正篇的附属条目（导入时并入正篇，不单独成为作品，也不写入）。正篇没有 Annict 作品时仍单独成为作品
+    # Annict 把这些 Special 并在正篇的话里（Annict 上没有单独的作品）。2026-11-17 起它们单独成为作品，
+    # MAL、AniList 上的记录照常同步，只是不写入 Annict（annictFolded）；同时记为正篇的特别篇（specials），
+    # 资料库“与正篇合并显示”时放在正篇里。以前是正篇的附属条目（只显示、不同步）
     for media, parent in pending_specials:
         index = works.find("aniList", parent["id"])
         mal = media.get("idMal")
-        if index is not None and works.rows[index][3] is not None and (not mal or works.find("myAnimeList", mal) is None):
-            if mal:
-                works.attach("myAnimeList", mal, index)
-            works.attach("aniList", media["id"], index)
+        child = works.add(f"mal-anime:{mal}" if mal else f"aniList-anime:{media['id']}", mal=mal, anilist=media["id"])
+        if index is not None and works.rows[index][3] is not None and child != index:
+            works.annict_folded.add(child)
+            works.folded_parent[child] = index
             folded += 1
-            continue
-        works.add(f"mal-anime:{mal}" if mal else f"aniList-anime:{media['id']}", mal=mal, anilist=media["id"])
-    stats["动画：按Annict并入正篇的特别篇（MAL、AniList附属条目）"] = folded
+    stats["动画：Annict并在正篇里的特别篇（单独成为作品，不写入Annict）"] = folded
 
     # 2b. AniList 上没有的 MAL 动画（例如一些总集篇、网络短片）：从 anime-offline-database 补上，标题用于离线对应
     aod_format = {"TV": "TV", "MOVIE": "MOVIE", "OVA": "OVA", "ONA": "ONA", "SPECIAL": "SPECIAL"}
@@ -576,6 +699,9 @@ def build_anime(directory, stats):
     # 各作品的标题（AniList 的各语言标题与别名；AniList 上没有的用 anime-offline-database 的），用于离线对应
     entries = []
     for index, row in enumerate(works.rows):
+        # Annict 并在正篇话里的特别篇不参加按标题对应：它和正篇同名，参加了正篇就对不上了（以前它们是正篇的附属条目）
+        if index in works.folded_parent:
+            continue
         media = anilist.get(row[2]) if row[2] else None
         if media:
             titles = [media["title"].get("native"), media["title"].get("romaji"), media["title"].get("english")] + (media.get("synonyms") or [])
@@ -593,7 +719,7 @@ def build_anime(directory, stats):
 
     # 3. Bangumi：bangumi-data 的 MAL 对应
     subjects, relations = read_bangumi(directory, {2})
-    corrections = json.load(open(CORRECTIONS))["anime"] if CORRECTIONS.exists() else {}
+    corrections = CORRECTIONS["anime"]
     data = json.load(open(directory / "bangumi-data.json"))
     by_work = collections.defaultdict(list)
     moved_bangumi = {}  # 改用按原名对应的 Bangumi 条目 → 改到的作品（这条 bangumi-data 的 TMDB 也跟着改）
@@ -608,6 +734,10 @@ def build_anime(directory, stats):
             continue  # 人工校正的条目稍后单独处理
         if not (bangumi and mal) or (index := works.find("myAnimeList", mal)) is None:
             continue
+        # bangumi-data 常把 TV 版的 Bangumi 条目记到 MAL 的特别篇上（W〜ウィッシュ〜、地球へ…）。Annict 并在正篇话里的特别篇
+        # 以前是正篇的附属条目，这些条目自然归正篇；它们单独成为作品后仍然这样：TV 版的条目归正篇，OVA 等才归特别篇
+        if index in works.folded_parent and (subjects.get(bangumi) or {}).get("platform") == 1:
+            index = works.folded_parent[index]
         # bangumi-data 是人工整理的，各平台对特别篇、剧场版、OVA 的分类又不一致，所以不按类型筛选；
         # 只有 Bangumi 的原名明确是另一部作品（唯一对上别的作品、却和这部的任何标题都不一样）时才改用按原名对应
         # （例如“虹ヶ咲 2期”被配到了 MAL 的“1期总集篇”）
@@ -656,6 +786,9 @@ def build_anime(directory, stats):
             index = moved_bangumi.get(int(sites.get("bangumi") or 0), index)
         except ValueError:
             continue
+        # 同上：Annict 并在正篇话里的特别篇，TMDB 的剧集条目（不是第 0 季）属于正篇
+        if index in works.folded_parent and tmdb.startswith("tv/") and not tmdb.endswith("/season/0"):
+            index = works.folded_parent[index]
         if index is not None and works.rows[index][5] is None:
             if not tmdb_kind_ok(works.rows[index], tmdb):
                 tmdb_rejected += 1
@@ -755,6 +888,7 @@ def build_anime(directory, stats):
     stats["动画：Bangumi已对应"] = sum(1 for b in subjects if ("bangumi", str(b)) in works.owner)
     # 系列：AniList 的续作、前作关系连起来的动画（各季、续篇剧场版），搜索页把它们叠在一起
     parent = {}
+    anilist_next = collections.defaultdict(set)  # AniList 续作、前作关系相连的作品（不经过 Bangumi 检查）
 
     def find(x):
         while parent.get(x, x) != x:
@@ -776,6 +910,8 @@ def build_anime(directory, stats):
                 b = works.find("myAnimeList", node["idMal"])
             if b is None or b == a:
                 continue
+            anilist_next[a].add(b)
+            anilist_next[b].add(a)
             ba, bb = works.rows[a][4], works.rows[b][4]
             if ba in subjects and bb in subjects and not any(
                 kind in BANGUMI_SERIES_RELATIONS and other == y
@@ -785,6 +921,28 @@ def build_anime(directory, stats):
             ra, rb = find(a), find(b)
             if ra != rb:
                 parent[max(ra, rb)] = min(ra, rb)
+    # AniList 在两季之间插了一部 OVA（向山进发：第二季 → おもいでプレゼント → 第三季），Bangumi 却把 OVA 记成第二季的番外篇、
+    # 第二季直接续到第三季：上面 OVA → 第三季这条边会被 Bangumi 否掉，两季就断开了。所以 Bangumi 记着前传、续集的两部作品，
+    # 在 AniList 上隔着最多一部作品相连时也算同一系列
+    bridged = 0
+    for a, row in enumerate(works.rows):
+        ba = row[4]
+        if ba not in subjects or a not in anilist_next:
+            continue
+        near = set(anilist_next[a])
+        for x in anilist_next[a]:
+            near |= anilist_next[x]
+        for kind, other in relations.get(ba, []):
+            if kind not in (2, 3):
+                continue
+            b = works.owner.get(("bangumi", str(other)))
+            if b is None or b == a or b not in near:
+                continue
+            ra, rb = find(a), find(b)
+            if ra != rb:
+                parent[max(ra, rb)] = min(ra, rb)
+                bridged += 1
+    stats["动画：系列（Bangumi前传续集补连）"] = bridged
     members = collections.defaultdict(list)
     for index in set(parent) | set(parent.values()):
         members[find(index)].append(index)
@@ -794,7 +952,275 @@ def build_anime(directory, stats):
                 works.series[index] = min(group)
     stats["动画：系列"] = sum(1 for group in members.values() if len(group) >= 2)
 
+    infer_specials(works, anilist, subjects, relations, read_mal_relations(directory), read_aod_media(directory, anilist), stats)
     return works
+
+
+# MARK: 特别篇属于哪部正篇
+
+SPECIAL_FORMATS = {"SPECIAL", "OVA"}
+PARENT_FORMATS = {"TV", "TV_SHORT", "ONA", "MOVIE"}
+MAIN_SEASON_FORMATS = {"TV", "TV_SHORT", "ONA"}
+MAL_PARENT_RELATIONS = {"parent_story", "full_story"}
+
+
+def read_mal_relations(directory):
+    """Tools/抓取MAL相关作品.py 抓下来的 MAL 相关作品：MAL ID → [(关系, [MAL ID…])]。没有抓过时为空。"""
+    path = directory / "mal-relations.jsonl"
+    result = {}
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            item = json.loads(line)
+            if item.get("relations"):
+                result[item["mal"]] = [(entry["relation"], entry["mal"]) for entry in item["relations"]]
+    return result
+
+
+AOD_SEASON_MONTH = {"WINTER": 1, "SPRING": 4, "SUMMER": 7, "FALL": 10}
+
+
+def read_aod_media(directory, anilist):
+    """AniList 上没有的 MAL 作品（映射里只有 MAL 条目的）：用 anime-offline-database 的类型、集数、季度和标题，
+    写成和 AniList 一样的结构，特别篇判定时当作 AniList 的数据用（没有 AniList 的关系）。"""
+    known = {media.get("idMal") for media in anilist.values() if media.get("idMal")}
+    result = {}
+    for entry in json.load(open(directory / "aod.json"))["data"]:
+        mal = next((int(m.group(1)) for url in entry["sources"]
+                    if (m := re.match(r"https://myanimelist\.net/anime/(\d+)$", url))), None)
+        if not mal or mal in known:
+            continue
+        season = entry.get("animeSeason") or {}
+        start = {"year": season.get("year"), "month": AOD_SEASON_MONTH.get(season.get("season"))} if season.get("year") else {}
+        result[mal] = {"id": None, "idMal": mal, "format": entry.get("type"), "episodes": entry.get("episodes") or None,
+                       "startDate": start, "title": {"native": entry["title"], "romaji": entry["title"]},
+                       "relations": {"edges": []}, "fromAOD": True}
+    return result
+
+
+def date_of(value):
+    """AniList 的 startDate → (年, 月, 日)，不知道的月、日按最晚算（宁可算晚）。"""
+    if not value or not value.get("year"):
+        return None
+    return datetime.date(value["year"], value.get("month") or 12, min(value.get("day") or 28, 28))
+
+
+def infer_specials(works, anilist, subjects, relations, mal_relations, aod_media, stats):
+    """特别篇（AniList 格式 SPECIAL、OVA，或 3 集以下的 ONA）属于哪部正篇。资料库可以选择像 Bangumi、TMDB 一样
+    把特别篇放在正篇里显示，放错了反而打乱资料库，所以宁可不放：
+
+    先排除本身就是一部独立作品的：4 集以上的 OVA、ONA（自成一季的 OVA 系列），和其他 OVA 有续作、前作关系的，
+    TMDB 上单独成为电影或剧集的（TMDB 都不并，例如ルパン三世每年的 TV 特别篇）。
+
+    然后看四个独立来源各自说它属于哪部作品：AniList（PARENT，以及正篇那边的 SIDE_STORY、SUMMARY）、Bangumi
+    （主线故事，以及正篇那边的番外篇、总集篇）、MAL（parent_story、full_story）、TMDB（放在某部剧的第 0 季里）。
+    Annict 并在正篇话里的特别篇直接采用 Annict 的划分。AniList 上没有的（只有 MAL 条目的）用 anime-offline-database 的
+    类型、集数和季度，来源是 Bangumi、MAL、TMDB；自成系列的 OVA 按 MAL 的前作、续作判断。
+    - 标题也算一个来源，但只能给上面的来源已经指出的作品加分：特别篇的某个标题以正篇的某个标题开头（规范化后，
+      正篇标题至少 3 个字符），例如“Bocchi the Rock!: Gotou Futari no Onee-chan…”和“Bocchi the Rock!”。
+      只在 MAL 上的特别篇常常只有 MAL 一个来源，加上标题才够两个；
+    - 至少两个来源说的是同一个系列（AniList 续作关系连起来的各季），而且没有别的系列也有两个来源，才采用；
+    - 同一部作品有两个来源时就是它；来源说的是同一系列的不同季时，按播出日期选：开播前半年内的算即将开播的那一季，
+      其余算已经开播的最近一季；
+    - 特别篇比正篇晚 6 年以上、而正篇早已播完（集数已知）、系列里也没有更晚的季时，多半是系列的新作而不是特别篇，不采用。
+    """
+    ani_row = {row[2]: index for index, row in enumerate(works.rows) if row[2]}
+    mal_row = {row[1]: index for index, row in enumerate(works.rows) if row[1]}
+    bgm_row = {}
+    for index, row in enumerate(works.rows):
+        if row[4]:
+            bgm_row[row[4]] = index
+    for platform, value, index in works.attached:
+        if platform == "bangumi":
+            bgm_row.setdefault(int(value), index)
+    tmdb_show = collections.defaultdict(list)  # “tv/123” → 这部剧各季（第 1 季以后）的作品
+    for index, row in enumerate(works.rows):
+        if row[5] and str(row[5]).startswith("tv/"):
+            parts = str(row[5]).split("/")
+            if len(parts) == 2 or (len(parts) == 4 and parts[3] != "0"):
+                tmdb_show["/".join(parts[:2])].append(index)
+
+    def media_of(index):
+        row = works.rows[index]
+        if row[2]:
+            return anilist.get(row[2])
+        return aod_media.get(row[1]) if row[1] else None
+
+    def fmt(index):
+        media = media_of(index)
+        return media.get("format") if media else None
+
+    def start(index):
+        media = media_of(index)
+        return date_of(media.get("startDate")) if media else None
+
+    def cluster(index):
+        return works.series.get(index, index)
+
+    def title_keys(index):
+        titles = (media_of(index) or {}).get("title") or {}
+        keys = set()
+        for value in (titles.get("native"), titles.get("romaji"), titles.get("english")):
+            key = re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", value or "").lower())
+            if len(key) >= 3:
+                keys.add(key)
+        return keys
+
+    def title_continues(child, parent):
+        children = title_keys(child)
+        return any(key.startswith(prefix) and key != prefix for key in children for prefix in title_keys(parent))
+
+    cluster_members = collections.defaultdict(list)
+    for index, root in works.series.items():
+        cluster_members[root].append(index)
+
+    # 正篇那边记着的关系（AniList 的 SIDE_STORY、SUMMARY，Bangumi 的番外篇、总集篇）反过来查
+    ani_reverse = collections.defaultdict(set)
+    for media in anilist.values():
+        parent = ani_row.get(media["id"])
+        if parent is None or media.get("format") not in PARENT_FORMATS:
+            continue
+        for edge in (media.get("relations") or {}).get("edges", []):
+            if edge["relationType"] in ("SIDE_STORY", "SUMMARY") and edge["node"]["type"] == "ANIME":
+                child = ani_row.get(edge["node"]["id"])
+                if child is not None:
+                    ani_reverse[child].add(parent)
+    bgm_reverse = collections.defaultdict(set)
+    for subject, items in relations.items():
+        parent = bgm_row.get(subject)
+        if parent is None:
+            continue
+        for kind, other in items:
+            if kind in (BGM_ANIME_SUMMARY, BGM_ANIME_SIDE_STORY) and other in bgm_row:
+                bgm_reverse[bgm_row[other]].add(parent)
+
+    def ids_of(index):
+        row = works.rows[index]
+        ids = {name: str(row[column]) for name, column in (("myAnimeList", 1), ("aniList", 2), ("annict", 3), ("bangumi", 4)) if row[column]}
+        if len(row) > 5 and row[5]:
+            ids["tmdb"] = str(row[5])
+        return ids
+
+    def describe(index):
+        media = media_of(index) or {}
+        titles = media.get("title") or {}
+        when = media.get("startDate") or {}
+        return {"key": works.rows[index][0] or (f"mal-anime:{works.rows[index][1]}" if works.rows[index][1] else f"aniList-anime:{works.rows[index][2]}"),
+                "ids": ids_of(index), "title": titles.get("native") or titles.get("romaji"), "romaji": titles.get("romaji"),
+                "format": media.get("format"), "episodes": media.get("episodes"),
+                "date": "-".join(str(when[part]).zfill(2) for part in ("year", "month", "day") if when.get(part)) or None}
+
+    def review(child, decision, reason, votes=None, tmdb_votes=()):
+        candidates = []
+        for index in sorted(set(votes or {}) | set(tmdb_votes), key=lambda index: start(index) or datetime.date.min):
+            sources = sorted((votes or {}).get(index, set()) | ({"TMDB"} if index in tmdb_votes else set()))
+            candidates.append({**describe(index), "sources": sources})
+        works.specials_review.append({**describe(child), "auto": describe(decision)["key"] if decision is not None else None,
+                                      "reason": reason, "candidates": candidates})
+
+    counts = collections.Counter()
+    for child, row in enumerate(works.rows):
+        media = media_of(child)
+        if child in works.folded_parent:
+            works.specials[child] = works.folded_parent[child]
+            counts["Annict并在正篇里"] += 1
+            review(child, works.folded_parent[child], "Annict并在正篇里", {works.folded_parent[child]: {"Annict"}})
+            continue
+        if not media:
+            continue
+        form, episodes = media.get("format"), media.get("episodes")
+        if not (form in SPECIAL_FORMATS or (form == "ONA" and (episodes or 99) <= 3)):
+            continue
+        counts["候选"] += 1
+        edges = (media.get("relations") or {}).get("edges", [])
+        if form in ("OVA", "ONA") and (episodes or 0) >= 4:
+            counts["排除：4集以上的OVA系列"] += 1
+            continue
+        if any(edge["relationType"] in SERIES_RELATIONS and edge["node"].get("format") in ("OVA", "ONA") for edge in edges):
+            counts["排除：自成系列的OVA"] += 1
+            continue
+        if media.get("fromAOD") and any(relation in ("prequel", "sequel") and fmt(mal_row[mal]) in ("OVA", "ONA")
+                                        for relation, ids in mal_relations.get(row[1], ()) for mal in ids if mal in mal_row):
+            counts["排除：自成系列的OVA"] += 1
+            continue
+        tmdb = str(row[5] or "")
+        if tmdb.startswith("movie/") or (tmdb.startswith("tv/") and "/season/" not in tmdb):
+            counts["排除：TMDB上单独成为作品"] += 1
+            continue
+
+        votes = collections.defaultdict(set)  # 作品下标 → 来源
+        for edge in edges:
+            if edge["relationType"] == "PARENT" and edge["node"]["type"] == "ANIME" and edge["node"]["id"] in ani_row:
+                votes[ani_row[edge["node"]["id"]]].add("AniList")
+        for parent in ani_reverse.get(child, ()):
+            votes[parent].add("AniList")
+        if row[4] in relations:
+            for kind, other in relations[row[4]]:
+                if kind == BGM_ANIME_MAIN_STORY and other in bgm_row:
+                    votes[bgm_row[other]].add("Bangumi")
+        for parent in bgm_reverse.get(child, ()):
+            votes[parent].add("Bangumi")
+        for relation, ids in mal_relations.get(row[1], ()):
+            if relation in MAL_PARENT_RELATIONS:
+                for mal in ids:
+                    if mal in mal_row:
+                        votes[mal_row[mal]].add("MAL")
+        # 标题：只给已经被指出的作品加分，不单独决定
+        for index in list(votes):
+            if title_continues(child, index):
+                votes[index].add("标题")
+        tmdb_votes = set()
+        if "/season/0" in tmdb:
+            tmdb_votes = set(tmdb_show.get("/".join(tmdb.split("/")[:2]), ()))
+        votes = {index: sources for index, sources in votes.items() if index != child and fmt(index) in PARENT_FORMATS}
+        tmdb_votes = {index for index in tmdb_votes if index != child and fmt(index) in PARENT_FORMATS}
+        # 系列 → 来源
+        by_cluster = collections.defaultdict(set)
+        for index, sources in votes.items():
+            by_cluster[cluster(index)] |= sources
+        for index in tmdb_votes:
+            by_cluster[cluster(index)].add("TMDB")
+        solid = [root for root, sources in by_cluster.items() if len(sources) >= 2]
+        if not by_cluster:
+            counts["没有来源"] += 1
+            continue
+        if len(solid) != 1:
+            reason = "来源不一致或只有一个来源" if not solid else "两个系列都有两个来源"
+            counts[reason] += 1
+            review(child, None, reason, votes, tmdb_votes)
+            continue
+        root = solid[0]
+        members = set(cluster_members.get(root, [])) | {root}
+        strong = [index for index, sources in votes.items() if cluster(index) == root and len(sources | ({"TMDB"} if index in tmdb_votes else set())) >= 2]
+        if len(strong) == 1:
+            parent = strong[0]
+            counts["采用：同一部作品有两个来源"] += 1
+            decided = "同一部作品有两个来源"
+        else:
+            # 同一系列的不同季：按播出日期选
+            when = date_of(media.get("startDate"))
+            seasons = sorted((start(index), index) for index in members if fmt(index) in MAIN_SEASON_FORMATS and start(index))
+            if not when or not seasons:
+                counts["来源不一致或只有一个来源"] += 1
+                review(child, None, "来源不一致或只有一个来源", votes, tmdb_votes)
+                continue
+            parent = seasons[0][1]
+            for began, index in seasons:
+                if began <= when + datetime.timedelta(days=183):
+                    parent = index
+            counts["采用：同一系列按播出日期选季"] += 1
+            decided = "同一系列按播出日期选季"
+        when, began = date_of(media.get("startDate")), start(parent)
+        later = any(start(index) and began and start(index) > began for index in members if fmt(index) in MAIN_SEASON_FORMATS)
+        parent_episodes = (media_of(parent) or {}).get("episodes")
+        if when and began and parent_episodes and not later and when > began + datetime.timedelta(days=365 * 6 + parent_episodes * 7):
+            counts["排除：比正篇晚很多年"] += 1
+            review(child, None, "比正篇晚很多年", votes, tmdb_votes)
+            continue
+        works.specials[child] = parent
+        review(child, parent, decided, votes, tmdb_votes)
+    for name, value in sorted(counts.items()):
+        stats[f"动画：特别篇 {name}"] = value
+    stats["动画：特别篇 放在正篇里"] = len(works.specials)
 
 
 # MARK: 漫画与轻小说
@@ -857,6 +1283,80 @@ def build_manga(directory, stats):
             volumes += 1
     stats["漫画：并入系列的Bangumi单行本"] = volumes
     stats["漫画：在MAL上是单独作品的Bangumi单行本"] = separate
+
+    # 系列：和动画一样只按 AniList 的续作、前作连起来（第二部、新约、第 2 部），搜索页把它们叠在一起。
+    # 漫画只连漫画、轻小说只连轻小说（改编不是续作，App 里也是两种类型）
+    def family(format):
+        return "novel" if format == "NOVEL" else "manga"
+
+    parent = {}
+
+    def find(x):
+        while parent.get(x, x) != x:
+            parent[x] = parent.get(parent[x], parent[x])
+            x = parent[x]
+        return x
+
+    for media in anilist:
+        a = works.find("aniList", media["id"])
+        if a is None:
+            continue
+        for edge in (media.get("relations") or {}).get("edges", []):
+            node = edge["node"]
+            if (edge["relationType"] not in SERIES_RELATIONS or node.get("type") != "MANGA"
+                    or family(node.get("format")) != family(media.get("format"))):
+                continue
+            b = works.find("aniList", node["id"])
+            if b is None and node.get("idMal"):
+                b = works.find("myAnimeList", node["idMal"])
+            if b is None or b == a:
+                continue
+            ra, rb = find(a), find(b)
+            if ra != rb:
+                parent[max(ra, rb)] = min(ra, rb)
+    members = collections.defaultdict(list)
+    for index in set(parent) | set(parent.values()):
+        members[find(index)].append(index)
+    for group in members.values():
+        if len(group) >= 2:
+            for index in group:
+                works.series[index] = min(group)
+    stats["漫画：系列"] = sum(1 for group in members.values() if len(group) >= 2)
+
+    # Bangumi 的系列条目对不上任何作品时（“ブギーポップ シリーズ”：AniList 没有整个系列的条目，而是每卷一部作品），
+    # 它的单行本在上面都被跳过。按书名把各卷对应到 AniList 上同名的那一卷，只认同一个系列（或同一部作品）里的作品，
+    # 免得同名的别的书混进来；系列条目本身作为第一卷所在作品的附属条目
+    def root(index):
+        return works.series.get(index, index)
+
+    volumes_of = collections.defaultdict(list)
+    for volume, series in volume_of.items():
+        volumes_of[series].append(volume)
+    by_series = by_volume = 0
+    for series, volumes in volumes_of.items():
+        if ("bangumi", str(series)) in works.owner:
+            continue
+        found = []
+        for volume in volumes:
+            if ("bangumi", str(volume)) in works.owner:
+                continue
+            subject = subjects.get(volume) or {}
+            index = match_title(index_by_title, [subject.get("name")], year_of(subject.get("date")),
+                                BGM_BOOK_FORMATS.get(subject.get("platform")), later=3)
+            if index is not None and works.rows[index][4] is None:
+                found.append((subject.get("date") or "9999", volume, index))
+        roots = {root(index) for _, _, index in found}
+        if len(roots) != 1:
+            continue
+        found.sort()
+        for _, volume, index in found:
+            if works.rows[index][4] is None:
+                works.set_bangumi(index, volume)
+                by_volume += 1
+        works.attach("bangumi", series, found[0][2])
+        by_series += 1
+    stats["漫画：系列条目对不上、按单行本对应的Bangumi系列"] = by_series
+    stats["漫画：按书名对应的Bangumi单行本"] = by_volume
     return works
 
 
@@ -986,6 +1486,9 @@ def build(directory):
         "visualNovelExtraBangumi": visual_novel_extra,
     }
     OUTPUT.write_text(json.dumps(document, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    # 特别篇判定的明细（自动采用的和没采用的），deploy-workmap.sh 一起上传给后台审核；不进映射，也不进仓库
+    (directory / "work-map-specials.json").write_text(
+        json.dumps({"version": document["version"], "items": anime.specials_review}, ensure_ascii=False), encoding="utf-8")
     for name, value in stats.items():
         print(f"{name}：{value}")
     print(f"写入 {OUTPUT.relative_to(ROOT)}（{OUTPUT.stat().st_size // 1024} KB）")
@@ -993,8 +1496,11 @@ def build(directory):
 
 
 if __name__ == "__main__":
-    commands = {"download": download, "build": build, "chinese": add_chinese_titles}
-    if len(sys.argv) != 3 or sys.argv[1] not in commands:
+    commands = {"download": download, "refresh": refresh, "build": build, "chinese": add_chinese_titles}
+    if len(sys.argv) < 3 or sys.argv[1] not in commands or (sys.argv[1] == "build") != (len(sys.argv) == 4):
         print(__doc__)
         sys.exit(64)
+    if sys.argv[1] == "build":
+        # 校正只来自服务器的修改记录，没有就不生成（免得生成出没有校正的映射）
+        CORRECTIONS.update(load_corrections(sys.argv[3]))
     commands[sys.argv[1]](pathlib.Path(sys.argv[2]).resolve())

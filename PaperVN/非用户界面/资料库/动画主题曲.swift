@@ -6,7 +6,7 @@ import FoundationNetworking // 主题曲映射生成器的 Linux 版
 /// 动画的片头曲、片尾曲和插入曲。片头曲、片尾曲来自 MyAnimeList 的 opening_themes、ending_themes，
 /// 文本形如 `#1: "Yuusha (勇者)" by YOASOBI (eps 1-16)`：引号里是罗马字（或英文）标题，括号里是日文原名。
 /// 插入曲来自 AnisongDB（只有罗马字），只在生成主题曲映射时读取，App 里只显示映射里找到了 Apple Music 歌曲的插入曲。
-nonisolated struct 动画主题曲: Identifiable, Hashable, Sendable {
+nonisolated struct 动画主题曲: Identifiable, Hashable, Codable, Sendable {
     enum 种类: String, Codable, Sendable {
         case 片头曲 = "op"
         case 片尾曲 = "ed"

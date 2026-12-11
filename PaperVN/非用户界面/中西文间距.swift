@@ -13,6 +13,7 @@ nonisolated enum 中西文间距 {
     )
 
     static func 去除空格(_ text: String) -> String {
+        guard text.contains(where: \.isWhitespace) else { return text }
         let range = NSRange(text.startIndex..., in: text)
         return 规则.stringByReplacingMatches(in: text, range: range, withTemplate: "")
     }

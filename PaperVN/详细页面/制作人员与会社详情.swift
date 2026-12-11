@@ -490,21 +490,21 @@ struct 探索内联视觉小说列表: View {
     @EnvironmentObject private var parentalControls: 家长控制中心
     @StateObject private var confirmation = 模糊解除确认器()
     @StateObject private var libraryActions = 探索作品资料库操作()
-    @AppStorage("preferredTitleLang")
+    @AppStorage(App设置键.preferredTitleLang)
     private var preferredTitleLang: 标题语言 = .original
-    @AppStorage("fallbackTitleLang")
+    @AppStorage(App设置键.fallbackTitleLang)
     private var fallbackTitleLang: 标题语言 = .original
-    @AppStorage("allowUnofficialTitles")
+    @AppStorage(App设置键.allowUnofficialTitles)
     private var allowUnofficialTitles = false
-    @AppStorage("contentFilterEnabled")
+    @AppStorage(App设置键.contentFilterEnabled)
     private var contentFilterEnabled = false
-    @AppStorage("sexualThreshold")
+    @AppStorage(App设置键.sexualThreshold)
     private var sexualThreshold: Double = 0.8
-    @AppStorage("violenceThreshold")
+    @AppStorage(App设置键.violenceThreshold)
     private var violenceThreshold: Double = 1
-    @AppStorage("filterMode")
+    @AppStorage(App设置键.filterMode)
     private var filterMode: 内容过滤模式 = .both
-    @AppStorage("contentRestrictionMethod")
+    @AppStorage(App设置键.contentRestrictionMethod)
     private var contentRestrictionMethod: 内容限制方式 = .blurred
 
     var body: some View {
@@ -751,21 +751,21 @@ struct 探索内联发行版本列表: View {
     @EnvironmentObject private var parentalControls: 家长控制中心
     @StateObject private var confirmation = 模糊解除确认器()
     @StateObject private var libraryActions = 探索作品资料库操作()
-    @AppStorage("preferredTitleLang")
+    @AppStorage(App设置键.preferredTitleLang)
     private var preferredTitleLang: 标题语言 = .original
-    @AppStorage("fallbackTitleLang")
+    @AppStorage(App设置键.fallbackTitleLang)
     private var fallbackTitleLang: 标题语言 = .original
-    @AppStorage("allowUnofficialTitles")
+    @AppStorage(App设置键.allowUnofficialTitles)
     private var allowUnofficialTitles = false
-    @AppStorage("contentFilterEnabled")
+    @AppStorage(App设置键.contentFilterEnabled)
     private var contentFilterEnabled = false
-    @AppStorage("sexualThreshold")
+    @AppStorage(App设置键.sexualThreshold)
     private var sexualThreshold: Double = 0.8
-    @AppStorage("violenceThreshold")
+    @AppStorage(App设置键.violenceThreshold)
     private var violenceThreshold: Double = 1
-    @AppStorage("filterMode")
+    @AppStorage(App设置键.filterMode)
     private var filterMode: 内容过滤模式 = .both
-    @AppStorage("contentRestrictionMethod")
+    @AppStorage(App设置键.contentRestrictionMethod)
     private var contentRestrictionMethod: 内容限制方式 = .blurred
 
     var body: some View {
@@ -985,7 +985,7 @@ struct 制作人员详情: View {
 
     @Environment(\.colorScheme) private var colorScheme
 
-    @AppStorage("staffNameLang")
+    @AppStorage(App设置键.staffNameLang)
     private var staffNameLang: 制作人员语言 = .romaji
     @AppStorage(沉浸详情外观.设置键)
     private var 已存沉浸详情外观: 沉浸详情外观 = .clear
@@ -1070,7 +1070,7 @@ struct 会社详情: View {
 
     @Environment(\.colorScheme) private var colorScheme
 
-    @AppStorage("staffNameLang")
+    @AppStorage(App设置键.staffNameLang)
     private var staffNameLang: 制作人员语言 = .romaji
     @AppStorage(沉浸详情外观.设置键)
     private var 已存沉浸详情外观: 沉浸详情外观 = .clear

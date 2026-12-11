@@ -4,9 +4,9 @@
 来源有两个：
   ios  Xcode 装的最新 iOS 模拟器运行时：所有系统 App 与框架，和 iPhone 上的本地化文件相同
   mac  本机 macOS 的“系统设置”
-提取一次存进数据目录（默认是仓库外的 /Volumes/项目/PaperVN/Apple系统字符串/），之后的统计、查找、对照都直接读存档，
+提取一次存进数据目录（默认是仓库外的 /Volumes/项目/PaperVN/资料/系统字符串/），之后的统计、查找、对照都直接读存档，
 不用重新读系统文件。系统或 Xcode 运行时更新后再运行“提取”。读到的字符串只用来核对，不提交到仓库。
-docs/Apple用语术语表.md 里的统计和多语言对照表就是用它生成的。
+../资料/笔记/Apple用语术语表.md 里的统计和多语言对照表就是用它生成的。
 
 用法：
   python3 Tools/提取Apple系统用语.py 提取 [--来源 ios|mac] [--runtime "<…>/iOS 27.1.simruntime"]
@@ -15,7 +15,7 @@ docs/Apple用语术语表.md 里的统计和多语言对照表就是用它生成
     每个来源输出 <输出目录>/常用词对照-<来源>.md
   python3 Tools/提取Apple系统用语.py 查找 <正则> [<正则> …] [--语言 zh-Hans] [--例子 5]
     每个来源中匹配的不重复字符串数和例子，用来比较两种写法哪个更常用
-  python3 Tools/提取Apple系统用语.py 对照 PaperVN/Localizable.xcstrings
+  python3 Tools/提取Apple系统用语.py 对照 Localizations/Localizable.xcstrings
     PaperVN 中与 Apple 相同的简中字符串、但其他语言译文和 Apple 不一样的地方
 所有命令都可以加 --数据 <目录> 换数据目录。
 """
@@ -31,7 +31,7 @@ import plistlib
 import re
 import sys
 
-数据目录 = pathlib.Path(__file__).resolve().parents[2] / "Apple系统字符串"
+数据目录 = pathlib.Path(__file__).resolve().parents[2] / "资料" / "系统字符串"
 来源 = ["ios", "mac"]
 MAC_ROOTS = [
     "/System/Applications/System Settings.app",

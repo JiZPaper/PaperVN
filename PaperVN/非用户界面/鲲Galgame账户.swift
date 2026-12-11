@@ -218,64 +218,26 @@ private enum 鲲OAuth本地错误: LocalizedError {
 }
 
 private struct 鲲OAuth凭据存储 {
-    private let service = "com.jizpaper.PaperVN.kungal-oauth"
-    private let account = "session"
+    private let store = 钥匙串凭据存储<鲲OAuth凭据>(service: "com.jizpaper.PaperVN.kungal-oauth")
 
     func read() throws -> 鲲OAuth凭据? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = item as? Data else {
+        do {
+            return try store.read()
+        } catch let 平台账户错误.keychain(status) {
             throw 鲲OAuth本地错误.keychain(status)
         }
-        return try JSONDecoder().decode(鲲OAuth凭据.self, from: data)
     }
 
     func save(_ credentials: 鲲OAuth凭据) throws {
-        let data = try JSONEncoder().encode(credentials)
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account
-        ]
-        let values: [String: Any] = [
-            kSecValueData as String: data,
-            kSecAttrAccessible as String:
-                kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        ]
-
-        let updateStatus = SecItemUpdate(
-            query as CFDictionary,
-            values as CFDictionary
-        )
-        if updateStatus == errSecSuccess { return }
-        guard updateStatus == errSecItemNotFound else {
-            throw 鲲OAuth本地错误.keychain(updateStatus)
-        }
-
-        var newItem = query
-        values.forEach { newItem[$0.key] = $0.value }
-        let addStatus = SecItemAdd(newItem as CFDictionary, nil)
-        guard addStatus == errSecSuccess else {
-            throw 鲲OAuth本地错误.keychain(addStatus)
+        do {
+            try store.save(credentials)
+        } catch let 平台账户错误.keychain(status) {
+            throw 鲲OAuth本地错误.keychain(status)
         }
     }
 
     func delete() {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account
-        ]
-        SecItemDelete(query as CFDictionary)
+        store.delete()
     }
 }
 

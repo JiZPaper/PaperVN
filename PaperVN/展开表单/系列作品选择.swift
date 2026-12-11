@@ -46,6 +46,8 @@ extension View {
 /// 选择同一系列里要一起加入资料库的作品，默认全部选中。
 struct 系列作品选择: View {
     let 作品: [系列补全.作品]
+    /// 显示加入后的状态和评分（从 PotatoVN 添加时用）。
+    var 显示状态 = false
     let 添加: ([系列补全.作品]) async throws -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -56,8 +58,9 @@ struct 系列作品选择: View {
     @State private var 正在添加 = false
     @State private var 错误: String?
 
-    init(作品: [系列补全.作品], 添加: @escaping ([系列补全.作品]) async throws -> Void) {
+    init(作品: [系列补全.作品], 显示状态: Bool = false, 添加: @escaping ([系列补全.作品]) async throws -> Void) {
         self.作品 = 作品
+        self.显示状态 = 显示状态
         self.添加 = 添加
         _已选 = State(initialValue: Set(作品.map(\.id)))
     }
@@ -71,7 +74,8 @@ struct 系列作品选择: View {
                     if isSelected { 已选.remove(work.id) } else { 已选.insert(work.id) }
                 } label: {
                     HStack(spacing: 12) {
-                        作品列表行(场景: .search, 内容: 行内容(work)) {
+                        // 显示状态时按资料库列表的设置显示（状态、评分等），否则和搜索结果一样
+                        作品列表行(场景: 显示状态 ? .library : .search, 内容: 行内容(work)) {
                             探索安全图片(
                                 id: "series-\(work.id)",
                                 url: work.条目.封面地址,
@@ -136,7 +140,7 @@ struct 系列作品选择: View {
         let button = Button {
             addSelected()
         } label: {
-            Label(String(localized: "系列补全.添加", defaultValue: "添加"), systemImage: "plus")
+            Label(String(localized: "操作.添加", defaultValue: "添加"), systemImage: "plus")
         }
         .disabled(已选.isEmpty)
         if #available(iOS 26.0, *) {
@@ -155,6 +159,12 @@ struct 系列作品选择: View {
         )
         content.类型 = entry.类型
         content.发行日期 = work.日期
+        if 显示状态 {
+            if let status = entry.状态 {
+                content.状态 = (status.用户列表筛选.symbolName, status.localizedTitle(for: entry.类型))
+            }
+            content.我的评分 = entry.评分
+        }
         return content
     }
 

@@ -35,7 +35,9 @@ private struct 同步任务内容: View {
     @ObservedObject private var sync = PaperVNSync中心.shared
     @ObservedObject private var library = 本地资料库.shared
     @ObservedObject private var senkou = PaperVNSenkou中心.shared
+    @ObservedObject private var potatoVN = PotatoVN连接.shared
     @AppStorage(PaperVNSync中心.启用设置键) private var paperVNSyncEnabled = PaperVNSync中心.默认启用
+    @State private var 正在选择PotatoVN作品 = false
 
     var body: some View {
         平台滚动页面 {
@@ -56,6 +58,19 @@ private struct 同步任务内容: View {
                 }
             }
 
+            if !sync.PotatoVN可添加.isEmpty {
+                Section {
+                    Button {
+                        正在选择PotatoVN作品 = true
+                    } label: {
+                        同步状态提示行(提示: .可添加作品(sync.PotatoVN可添加.count)) {
+                            sync.不添加PotatoVN作品()
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
             Section {
                 vndbRow
                 bangumiRow
@@ -63,6 +78,7 @@ private struct 同步任务内容: View {
                 animeRow(.aniList, isLoggedIn: aniListAccount.isLoggedIn)
                 animeRow(.annict, isLoggedIn: annictAccount.isLoggedIn)
                 animeRow(.tmdb, isLoggedIn: tmdbAccount.isLoggedIn)
+                potatoVNRow
             } header: {
                 Text("同步")
             } footer: {
@@ -129,6 +145,12 @@ private struct 同步任务内容: View {
 
         }
         .平台分组列表样式()
+        .sheet(isPresented: $正在选择PotatoVN作品) {
+            系列作品选择(作品: sync.PotatoVN可添加, 显示状态: true) { selected in
+                sync.添加PotatoVN作品(selected)
+            }
+            .平台近全屏弹窗()
+        }
         .navigationTitle("同步任务")
         .平台内联导航标题()
         .平台柔和滚动边缘(for: .top)
@@ -162,6 +184,24 @@ private struct 同步任务内容: View {
             isDisabled: !paperVNSyncEnabled,
             unmatchedCount: sync.未匹配数[.bangumi] ?? 0
         )
+    }
+
+    /// PotatoVN 只读取，不受PaperVN Sync开关影响（游玩时长照常传入游玩路径）。点按打开PotatoVN连接的设置。
+    private var potatoVNRow: some View {
+        NavigationLink {
+            PotatoVN连接页面()
+        } label: {
+            任务行(
+                title: 资料库平台.potatoVN.localizedTitle,
+                isLoggedIn: potatoVN.已连接,
+                lastSynchronized: sync.最近同步时间[.potatoVN],
+                state: potatoVN.登录已过期
+                    ? .失败(PotatoVN错误.登录已过期.localizedDescription)
+                    : sync.任务[.potatoVN]?.状态,
+                unmatchedCount: sync.未匹配数[.potatoVN] ?? 0,
+                notLoggedInText: "未连接"
+            )
+        }
     }
 
     private func animeRow(_ platform: 资料库平台, isLoggedIn: Bool) -> some View {
@@ -203,10 +243,11 @@ private struct 同步任务内容: View {
             return
         }
         Task {
-            // 与资料库页面的顺序一致：Paper Cloud、Bangumi 的视觉小说、VNDB、其他平台，再上传到 Paper Cloud，最后推送到 Bangumi
+            // 与资料库页面的顺序一致：Paper Cloud、Bangumi 的视觉小说、VNDB、PotatoVN、其他平台，再上传到 Paper Cloud，最后推送到 Bangumi
             await PaperAccount账户.shared.同步资料库()
             await sync.导入Bangumi视觉小说()
             await sync.从VNDB导入(token: token, userID: userID, forceRefresh: true)
+            await sync.同步PotatoVN()
             await sync.同步动画漫画()
             await PaperAccount账户.shared.同步资料库()
             if paperVNSyncEnabled {
@@ -226,6 +267,8 @@ private struct 任务行: View {
     var isDisabled = false
     /// 找不到对应作品、没有同步到该平台的作品数。
     var unmatchedCount = 0
+    /// 没有登录时的副标题；PotatoVN 是“未连接”。
+    var notLoggedInText: LocalizedStringKey = "未登录"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -269,7 +312,7 @@ private struct 任务行: View {
     @ViewBuilder
     private var subtitle: some View {
         if !isLoggedIn {
-            Text("未登录")
+            Text(notLoggedInText)
         } else if let lastSynchronized {
             // 每分钟刷新一次相对时间
             TimelineView(.periodic(from: .now, by: 60)) { _ in
@@ -423,16 +466,19 @@ enum 同步状态提示: Equatable {
     case 需要确认(String)
     case 正在同步(已完成: Int, 总数: Int?, 平台: [资料库平台])
     case 失败([资料库平台])
+    /// PotatoVN 中有、资料库中没有，等用户选择是否添加的作品数。
+    case 可添加作品(Int)
     /// 还没被忽略的缺失作品数。
     case 缺失作品(Int)
 
-    /// 一次只显示最要紧的一条：需要确认 → 正在同步 → 失败 → 缺失的作品。
+    /// 一次只显示最要紧的一条：需要确认 → 正在同步 → 失败 → 可以添加的作品 → 缺失的作品。
     /// VNDB 导入时资料库本身会显示载入状态，不再提示正在同步。
     static func 当前(
         待处理: 同步会话?,
         任务: [资料库平台: PaperVNSync中心.同步任务],
         未匹配作品: [资料库平台: [未匹配作品]],
-        已忽略缺失: Set<String>
+        已忽略缺失: Set<String>,
+        可添加数: Int = 0
     ) -> 同步状态提示? {
         if let text = PaperVNSync中心.待处理说明(待处理) {
             return .需要确认(text)
@@ -456,6 +502,9 @@ enum 同步状态提示: Equatable {
             .sorted { $0.rawValue < $1.rawValue }
         if !failed.isEmpty {
             return .失败(failed)
+        }
+        if 可添加数 > 0 {
+            return .可添加作品(可添加数)
         }
         let missing = Set(未匹配作品.flatMap { platform, works in works.map { "\(platform.rawValue)|\($0.键)" } })
         if !missing.isSubset(of: 已忽略缺失) {
@@ -528,6 +577,9 @@ struct 同步状态提示行: View {
         case .失败:
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.red)
+        case .可添加作品:
+            Image(systemName: "rectangle.stack.badge.plus")
+                .foregroundStyle(.orange)
         case .缺失作品:
             Image(systemName: "questionmark.square.dashed")
                 .foregroundStyle(.orange)
@@ -539,6 +591,7 @@ struct 同步状态提示行: View {
         case .需要确认: "检查更改"
         case .正在同步: "正在同步"
         case .失败: "未能同步"
+        case .可添加作品: "添加到资料库"
         case .缺失作品: "缺失的作品"
         }
     }
@@ -548,6 +601,7 @@ struct 同步状态提示行: View {
         case let .需要确认(text): text
         case let .正在同步(_, _, platforms): platforms.map(\.localizedTitle).顿号并列
         case let .失败(platforms): platforms.map(\.localizedTitle).顿号并列
+        case let .可添加作品(count): String(localized: "PotatoVN中有\(count)部作品不在资料库中。")
         case let .缺失作品(count): String(localized: "有\(count)部作品在其他平台上缺失。")
         }
     }

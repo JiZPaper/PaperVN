@@ -5,6 +5,17 @@ cmake_minimum_required(VERSION 3.28)
 
 project(PaperVNKiriKiri LANGUAGES C CXX OBJC OBJCXX)
 
+# macOS 版目前只编媒体部分（FFmpeg 影片、Ogg Vorbis），给 NScripter、YU-RIS 用；引擎本身还没有移植
+if(PAPERVN_MEDIA_ONLY)
+    set(CMAKE_CXX_STANDARD 17)
+    find_package(FFMPEG REQUIRED)
+    find_package(Vorbis CONFIG REQUIRED)
+    add_library(papervn_media STATIC src/PaperVNVideo.cpp src/PaperVNOgg.cpp)
+    target_include_directories(papervn_media PRIVATE include ${FFMPEG_INCLUDE_DIRS})
+    target_link_libraries(papervn_media PRIVATE Vorbis::vorbisfile)
+    return()
+endif()
+
 if(NOT KRKR2_ROOT)
     message(FATAL_ERROR "需要 -DKRKR2_ROOT=<krkr2 源码目录>")
 endif()
@@ -31,6 +42,7 @@ add_library(papervn_kirikiri STATIC
     src/PaperVNKiriKiri.mm
     src/platform_ios.mm
     src/PaperVNVideo.cpp
+    src/PaperVNOgg.cpp
 )
 target_include_directories(papervn_kirikiri PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
