@@ -1,7 +1,13 @@
 import Combine
+#if os(iOS)
 @preconcurrency import CoreMotion
+#endif
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 enum 紧急回避设置 {
     static let 启用键 = "emergencyAvoidanceEnabled"
@@ -18,20 +24,20 @@ enum 紧急回避设置 {
     }
 
     static func 应用最严格限制(to defaults: UserDefaults = .standard) {
-        if defaults.object(forKey: "contentFilterEnabled") as? Bool != true {
-            defaults.set(true, forKey: "contentFilterEnabled")
+        if defaults.object(forKey: App设置键.contentFilterEnabled) as? Bool != true {
+            defaults.set(true, forKey: App设置键.contentFilterEnabled)
         }
-        if defaults.object(forKey: "sexualThreshold") as? Double != 0 {
-            defaults.set(0.0, forKey: "sexualThreshold")
+        if defaults.object(forKey: App设置键.sexualThreshold) as? Double != 0 {
+            defaults.set(0.0, forKey: App设置键.sexualThreshold)
         }
-        if defaults.object(forKey: "violenceThreshold") as? Double != 0 {
-            defaults.set(0.0, forKey: "violenceThreshold")
+        if defaults.object(forKey: App设置键.violenceThreshold) as? Double != 0 {
+            defaults.set(0.0, forKey: App设置键.violenceThreshold)
         }
-        if defaults.string(forKey: "filterMode") != "色情与暴力" {
-            defaults.set("色情与暴力", forKey: "filterMode")
+        if defaults.string(forKey: App设置键.filterMode) != "色情与暴力" {
+            defaults.set("色情与暴力", forKey: App设置键.filterMode)
         }
-        if defaults.string(forKey: "contentRestrictionMethod") != "hidden" {
-            defaults.set("hidden", forKey: "contentRestrictionMethod")
+        if defaults.string(forKey: App设置键.contentRestrictionMethod) != "hidden" {
+            defaults.set("hidden", forKey: App设置键.contentRestrictionMethod)
         }
     }
 }
@@ -50,7 +56,9 @@ final class 紧急回避中心: ObservableObject {
     }
 
     private let defaults: UserDefaults
+    #if os(iOS)
     private let motionManager = CMMotionManager()
+    #endif
     private var defaultsObserver: AnyCancellable?
     private var startingAttitude: 姿态四元数?
     private var hasReachedOppositeSide = false
@@ -73,7 +81,9 @@ final class 紧急回避中心: ObservableObject {
         }
     }
 
+    /// 翻转设备触发。Mac 没有运动传感器，不监测。
     func startMonitoring() {
+        #if os(iOS)
         guard !hasStartedMonitoring else { return }
         guard motionManager.isDeviceMotionAvailable else { return }
         motionManager.deviceMotionUpdateInterval = 0.08
@@ -81,15 +91,19 @@ final class 紧急回避中心: ObservableObject {
             using: .xArbitraryZVertical,
             to: OperationQueue.main
         ) { [weak self] motion, _ in
-            guard let quaternion = motion?.attitude.quaternion else { return }
+            guard let motion else { return }
+            let quaternion = motion.attitude.quaternion
             self?.handleMotionQuaternion(
                 x: quaternion.x,
                 y: quaternion.y,
                 z: quaternion.z,
                 w: quaternion.w
             )
+            let acc = motion.userAcceleration
+            圣诞积雪中心.shared.处理设备加速度(x: acc.x, y: acc.y, z: acc.z)
         }
         hasStartedMonitoring = true
+        #endif
     }
 
     func handleMotionQuaternion(x: Double, y: Double, z: Double, w: Double) {
@@ -167,23 +181,23 @@ final class 紧急回避中心: ObservableObject {
         guard !isActive else { return }
 
         defaults.set(
-            defaults.object(forKey: "contentFilterEnabled") as? Bool ?? false,
+            defaults.object(forKey: App设置键.contentFilterEnabled) as? Bool ?? false,
             forKey: 紧急回避设置.备份启用键
         )
         defaults.set(
-            defaults.object(forKey: "sexualThreshold") as? Double ?? 0.8,
+            defaults.object(forKey: App设置键.sexualThreshold) as? Double ?? 0.8,
             forKey: 紧急回避设置.备份色情阈值键
         )
         defaults.set(
-            defaults.object(forKey: "violenceThreshold") as? Double ?? 1.0,
+            defaults.object(forKey: App设置键.violenceThreshold) as? Double ?? 1.0,
             forKey: 紧急回避设置.备份暴力阈值键
         )
         defaults.set(
-            defaults.string(forKey: "filterMode") ?? "色情与暴力",
+            defaults.string(forKey: App设置键.filterMode) ?? "色情与暴力",
             forKey: 紧急回避设置.备份过滤范围键
         )
         defaults.set(
-            defaults.string(forKey: "contentRestrictionMethod") ?? "blurred",
+            defaults.string(forKey: App设置键.contentRestrictionMethod) ?? "blurred",
             forKey: 紧急回避设置.备份限制模式键
         )
         defaults.set(true, forKey: 紧急回避设置.备份存在键)
@@ -211,23 +225,23 @@ final class 紧急回避中心: ObservableObject {
         if defaults.bool(forKey: 紧急回避设置.备份存在键) {
             defaults.set(
                 defaults.object(forKey: 紧急回避设置.备份启用键) as? Bool ?? false,
-                forKey: "contentFilterEnabled"
+                forKey: App设置键.contentFilterEnabled
             )
             defaults.set(
                 defaults.object(forKey: 紧急回避设置.备份色情阈值键) as? Double ?? 0.8,
-                forKey: "sexualThreshold"
+                forKey: App设置键.sexualThreshold
             )
             defaults.set(
                 defaults.object(forKey: 紧急回避设置.备份暴力阈值键) as? Double ?? 1.0,
-                forKey: "violenceThreshold"
+                forKey: App设置键.violenceThreshold
             )
             defaults.set(
                 defaults.string(forKey: 紧急回避设置.备份过滤范围键) ?? "色情与暴力",
-                forKey: "filterMode"
+                forKey: App设置键.filterMode
             )
             defaults.set(
                 defaults.string(forKey: 紧急回避设置.备份限制模式键) ?? "blurred",
-                forKey: "contentRestrictionMethod"
+                forKey: App设置键.contentRestrictionMethod
             )
         }
 

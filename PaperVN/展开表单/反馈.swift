@@ -278,7 +278,6 @@ private struct 反馈项目: Decodable, Identifiable, Sendable {
     let ownedByCurrentUser: Bool?
 
     var feedbackType: 反馈类型? { 反馈类型(rawValue: type) }
-    var feedbackSource: 反馈来源? { 反馈来源(rawValue: source) }
     var isPublished: Bool { review.state == "published" }
     var isIgnored: Bool { review.state == "ignored" }
 
@@ -603,141 +602,6 @@ private enum 反馈更新提醒记录 {
     }
 }
 
-/// 记录当前账户的反馈有哪些未查看的更新（开发者回复或状态变化），显示在“反馈”按钮和反馈列表上。
-/// 第一次见到的反馈只记下快照；打开反馈详情后才算已查看。
-@MainActor
-final class 反馈更新提醒中心: ObservableObject {
-    enum 更新种类 {
-        case 回复
-        case 状态
-    }
-
-    static let shared = 反馈更新提醒中心()
-
-    /// 反馈ID -> 未查看的更新
-    @Published private(set) var 更新: [String: 更新种类] = [:]
-
-    private let service = PaperVN反馈服务()
-    private var isRefreshing = false
-    private var userID = ""
-    private var 已查看快照: [String: 反馈更新快照] = [:]
-
-    private init() {
-        #if DEBUG
-        if Self.调试预览 {
-            userID = "preview"
-            更新 = ["FB-1042": .回复, "FB-1038": .状态]
-        }
-        #endif
-    }
-
-    /// 显示在按钮上的提示；没有更新时为 nil。
-    var 提示: String? {
-        guard let 种类 = 更新.values.first else { return nil }
-        guard 更新.count == 1 else {
-            return String(localized: "\(更新.count)个反馈有更新")
-        }
-        return Self.提示(种类)
-    }
-
-    static func 提示(_ 种类: 更新种类) -> String {
-        switch 种类 {
-        case .回复: String(localized: "有新回复")
-        case .状态: String(localized: "状态已更新")
-        }
-    }
-
-    func refresh(token: String?, userID: String) async {
-        guard let token, !token.isEmpty, !userID.isEmpty, !isRefreshing else {
-            return
-        }
-        isRefreshing = true
-        defer { isRefreshing = false }
-
-        guard let feedback = try? await service.ownFeedback(token: token) else {
-            return
-        }
-        接收(feedback, userID: userID)
-    }
-
-    fileprivate func 接收(_ feedback: [反馈项目], userID: String) {
-        guard !userID.isEmpty else { return }
-        #if DEBUG
-        guard !Self.调试预览 else { return }
-        #endif
-        self.userID = userID
-
-        let previous = 反馈更新提醒记录.load(for: userID)
-        var snapshots: [String: 反馈更新快照] = [:]
-        var updates: [String: 更新种类] = [:]
-
-        for item in feedback {
-            let current = Self.快照(item)
-            guard let acknowledged = previous[item.id] else {
-                snapshots[item.id] = current
-                continue
-            }
-            snapshots[item.id] = acknowledged
-            if acknowledged.developerReplyKey != current.developerReplyKey,
-               !current.developerReplyKey.isEmpty {
-                updates[item.id] = .回复
-            } else if acknowledged.statusKey != current.statusKey {
-                updates[item.id] = .状态
-            }
-        }
-
-        已查看快照 = snapshots
-        更新 = updates
-        反馈更新提醒记录.save(snapshots, for: userID)
-    }
-
-    fileprivate func 标记已查看(_ feedback: 反馈项目) {
-        更新[feedback.id] = nil
-        guard !userID.isEmpty else { return }
-        已查看快照[feedback.id] = Self.快照(feedback)
-        反馈更新提醒记录.save(已查看快照, for: userID)
-    }
-
-    /// 退出 Paper Account 后不再显示上一个账户的更新。
-    func 清除() {
-        #if DEBUG
-        guard !Self.调试预览 else { return }
-        #endif
-        userID = ""
-        已查看快照 = [:]
-        更新 = [:]
-    }
-
-    private static func 快照(_ item: 反馈项目) -> 反馈更新快照 {
-        反馈更新快照(
-            statusKey: item.status.notificationKey,
-            developerReplyKey: item.developerReplyKey
-        )
-    }
-
-    #if DEBUG
-    /// 调试用：带 `-FeedbackUpdateSample` 启动参数时显示示例更新和示例反馈（不需要登录）。
-    static var 调试预览: Bool {
-        ProcessInfo.processInfo.arguments.contains("-FeedbackUpdateSample")
-    }
-
-    fileprivate static var 示例反馈: [反馈项目] {
-        func 项目(_ id: String, _ title: String, type: Int, workflow: [Int]) -> String {
-            """
-            {"id":"\(id)","title":"\(title)","type":\(type),"source":1,"createdAt":"2026-10-28",\
-            "submitter":{},"review":{"state":"published"},"status":{"workflow":\(workflow)},"messages":[]}
-            """
-        }
-        let json = "[" + [
-            项目("FB-1042", "同步后资料库顺序改变", type: 2, workflow: [2, 2]),
-            项目("FB-1038", "希望Today支持隐藏已读作品", type: 1, workflow: [1, 2]),
-            项目("FB-1021", "搜索结果中的角色名显示不完整", type: 2, workflow: [2, 1]),
-        ].joined(separator: ",") + "]"
-        return (try? JSONDecoder().decode([反馈项目].self, from: Data(json.utf8))) ?? []
-    }
-    #endif
-}
-
 struct 反馈页面: View {
     @ObservedObject private var paperAccount = PaperAccount账户.shared
     @ObservedObject private var updates = 反馈更新提醒中心.shared
@@ -839,10 +703,10 @@ struct 反馈页面: View {
                 }
             }
             .平台近全屏弹窗()
-            .navigationTransition(.zoom(
+            .弹窗缩放转场(
                 sourceID: "FeedbackComposerSheet",
                 in: composerNamespace
-            ))
+            )
         }
         .alert(item: $alert) { alert in
             Alert(
@@ -1016,14 +880,6 @@ struct 反馈页面: View {
                 )
             }
         }
-    }
-
-    private var 显示示例反馈: Bool {
-        #if DEBUG
-        反馈更新提醒中心.调试预览
-        #else
-        false
-        #endif
     }
 
     private func reloadFeedback() async {
@@ -2183,4 +2039,139 @@ struct 诊断信息页面: View {
         .navigationTitle("诊断信息")
         .平台内联导航标题()
     }
+}
+
+/// 记录当前账户的反馈有哪些未查看的更新（开发者回复或状态变化），显示在“反馈”按钮和反馈列表上。
+/// 第一次见到的反馈只记下快照；打开反馈详情后才算已查看。
+@MainActor
+final class 反馈更新提醒中心: ObservableObject {
+    enum 更新种类 {
+        case 回复
+        case 状态
+    }
+
+    static let shared = 反馈更新提醒中心()
+
+    /// 反馈ID -> 未查看的更新
+    @Published private(set) var 更新: [String: 更新种类] = [:]
+
+    private let service = PaperVN反馈服务()
+    private var isRefreshing = false
+    private var userID = ""
+    private var 已查看快照: [String: 反馈更新快照] = [:]
+
+    private init() {
+        #if DEBUG
+        if Self.调试预览 {
+            userID = "preview"
+            更新 = ["FB-1042": .回复, "FB-1038": .状态]
+        }
+        #endif
+    }
+
+    /// 显示在按钮上的提示；没有更新时为 nil。
+    var 提示: String? {
+        guard let 种类 = 更新.values.first else { return nil }
+        guard 更新.count == 1 else {
+            return String(localized: "\(更新.count)个反馈有更新")
+        }
+        return Self.提示(种类)
+    }
+
+    static func 提示(_ 种类: 更新种类) -> String {
+        switch 种类 {
+        case .回复: String(localized: "有新回复")
+        case .状态: String(localized: "状态已更新")
+        }
+    }
+
+    func refresh(token: String?, userID: String) async {
+        guard let token, !token.isEmpty, !userID.isEmpty, !isRefreshing else {
+            return
+        }
+        isRefreshing = true
+        defer { isRefreshing = false }
+
+        guard let feedback = try? await service.ownFeedback(token: token) else {
+            return
+        }
+        接收(feedback, userID: userID)
+    }
+
+    fileprivate func 接收(_ feedback: [反馈项目], userID: String) {
+        guard !userID.isEmpty else { return }
+        #if DEBUG
+        guard !Self.调试预览 else { return }
+        #endif
+        self.userID = userID
+
+        let previous = 反馈更新提醒记录.load(for: userID)
+        var snapshots: [String: 反馈更新快照] = [:]
+        var updates: [String: 更新种类] = [:]
+
+        for item in feedback {
+            let current = Self.快照(item)
+            guard let acknowledged = previous[item.id] else {
+                snapshots[item.id] = current
+                continue
+            }
+            snapshots[item.id] = acknowledged
+            if acknowledged.developerReplyKey != current.developerReplyKey,
+               !current.developerReplyKey.isEmpty {
+                updates[item.id] = .回复
+            } else if acknowledged.statusKey != current.statusKey {
+                updates[item.id] = .状态
+            }
+        }
+
+        已查看快照 = snapshots
+        更新 = updates
+        反馈更新提醒记录.save(snapshots, for: userID)
+    }
+
+    fileprivate func 标记已查看(_ feedback: 反馈项目) {
+        更新[feedback.id] = nil
+        guard !userID.isEmpty else { return }
+        已查看快照[feedback.id] = Self.快照(feedback)
+        反馈更新提醒记录.save(已查看快照, for: userID)
+    }
+
+    /// 退出 Paper Account 后不再显示上一个账户的更新。
+    func 清除() {
+        #if DEBUG
+        guard !Self.调试预览 else { return }
+        #endif
+        userID = ""
+        已查看快照 = [:]
+        更新 = [:]
+    }
+
+    private static func 快照(_ item: 反馈项目) -> 反馈更新快照 {
+        反馈更新快照(
+            statusKey: item.status.notificationKey,
+            developerReplyKey: item.developerReplyKey
+        )
+    }
+
+    #if DEBUG
+    /// 调试用：带 `-FeedbackUpdateSample` 启动参数时显示示例更新和示例反馈（不需要登录）。
+    static var 调试预览: Bool {
+        ProcessInfo.processInfo.arguments.contains("-FeedbackUpdateSample")
+    }
+
+    fileprivate static var 示例反馈: [反馈项目] {
+        func 项目(_ id: String, _ title: String, type: Int, workflow: [Int]) -> String {
+            """
+            {"id":"\(id)","title":"\(title)","type":\(type),"source":1,"createdAt":"2026-10-28",\
+            "submitter":{},"review":{"state":"published"},"status":{"workflow":\(workflow)},"messages":[]}
+            """
+        }
+        let json = "[" + [
+            项目("FB-1042", "同步后资料库顺序改变", type: 2, workflow: [2, 2]),
+            项目("FB-1038", "希望Today支持隐藏已读作品", type: 1, workflow: [1, 2]),
+            项目("FB-1021", "搜索结果中的角色名显示不完整", type: 2, workflow: [2, 1]),
+        ].joined(separator: ",") + "]"
+        return (try? JSONDecoder().decode([反馈项目].self, from: Data(json.utf8))) ?? []
+    }
+    #endif
 }

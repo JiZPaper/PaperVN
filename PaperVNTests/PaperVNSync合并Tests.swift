@@ -652,8 +652,11 @@ struct PaperVNSync合并Tests {
     func 预装映射的不写入规则() {
         // 攻殻機動隊 SAC Solid State Society 与 3D 版共用一个 TMDB 条目：只有一部写入
         #expect(作品映射.TMDB季("mal-anime:1566") != nil)
-        // いちご100% 的特别篇：Annict 把它并在正篇的话里，动画按 Annict 划分，所以是正篇的附属条目
-        #expect(作品映射.查找(.myAnimeList, 平台ID: "641", 类型: .anime) == 作品映射.结果(键: "mal-anime:248", 附属: true))
+        // いちご100% 的特别篇：Annict 把它并在正篇的话里。2026-11-17 起单独成为作品（MAL、AniList 上照常同步），
+        // 只是不写入 Annict，并记为正篇的特别篇（资料库可以和正篇合并显示）
+        #expect(作品映射.查找(.myAnimeList, 平台ID: "641", 类型: .anime) == 作品映射.结果(键: "mal-anime:641", 附属: false))
+        #expect(作品映射.Annict并入正篇("mal-anime:641"))
+        #expect(作品映射.正篇("mal-anime:641", 类型: .anime) == "mal-anime:248")
         // GLO・RI・A：VNDB 分成两部、Bangumi 只有一个条目，只有 v152 写入
         #expect(作品映射.视觉小说可以写入(166106, vndbID: "v152"))
         #expect(!作品映射.视觉小说可以写入(166106, vndbID: "v11106"))

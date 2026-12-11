@@ -12,7 +12,8 @@ import Foundation
 /// "inserts": {"9253": [-11014]}, "added": {"-9000000001": "op"}, "display": {"-9000000001": {"title": …}}}`。
 /// Apple Music 没有原版、放宽标准配上的歌，歌曲数组后面多近似原因、动画里实际的歌名和歌手（旧版 App 不读）。
 /// added 是数据维护添加的歌曲（MAL 和 AnisongDB 都没有）的种类，display 是 Apple Music 里没有时用户填写的歌曲信息；
-/// 映射由服务器维护，后台的修改直接写进映射（旧版 App 从 `/library-matches/theme-song-overrides` 读同样的内容）。
+/// 映射由服务器维护，后台的修改直接写进映射，App 只读映射本身，没有单独的覆盖列表
+/// （服务器的 `/library-matches/theme-song-overrides` 只留给旧版 App）。
 nonisolated enum 主题曲映射 {
     /// 近似版本的原因，App 里的标签按它显示（剪辑版本、其他阵容、其他版本）。翻唱、现场版听起来不一样，不算近似，不会配上。
     enum 近似原因: String, Sendable {
@@ -32,7 +33,7 @@ nonisolated enum 主题曲映射 {
         let songs: [String: 值]
         let inserts: [String: [Int]]?
         let added: [String: String]?
-        let display: [String: 人工显示信息]?
+        let display: [String: 显示信息内容]?
 
         enum 值: Decodable {
             /// 地区：只在日本以外上架的歌（比如只在中国大陆上架的国产动画歌曲）所在的商店，日本有的不写
@@ -60,29 +61,12 @@ nonisolated enum 主题曲映射 {
         }
     }
 
-    /// `/library-matches/theme-song-overrides`：服务器从映射算出的最近修改（旧版 App 每 6 小时才读一次映射，靠它每分钟更新），
-    /// 内容和映射一致，优先于本机的映射。song 的写法和映射里相同，0 表示确认 Apple Music 里没有。
-    struct 人工显示信息: Decodable, Sendable {
+    /// Apple Music 里没有时用户填写、经审核的歌曲信息，显示在详情页。
+    struct 显示信息内容: Decodable, Sendable {
         let title: String
         let artist: String
         let album: String?
         let episodes: String?
-    }
-
-    private struct 人工匹配文件: Decodable {
-        struct 项: Decodable {
-            let key: String
-            let malID: Int
-            let kind: String
-            let song: 文件.值
-            /// 数据维护添加的歌曲：MAL 和映射里都没有，按 `kind` 加到作品的主题曲里。
-            let added: Bool?
-            /// Apple Music 里没有时用户填写、经审核的歌曲信息，显示在详情页。
-            let display: 人工显示信息?
-        }
-        let items: [项]
-        /// 后台改过的近似版本标签，优先于映射；null 表示不是近似版本。
-        let approximate: [String: String?]?
     }
 
     private struct 表: Sendable {
@@ -92,19 +76,11 @@ nonisolated enum 主题曲映射 {
         var 近似: [Int: 近似原因] = [:]
         var 正确: [Int: 正确信息] = [:]
         var 添加种类: [Int: 动画主题曲.种类] = [:]
-        var 显示信息: [Int: 人工显示信息] = [:]
+        var 显示信息: [Int: 显示信息内容] = [:]
     }
 
     private static let 锁 = NSLock()
     nonisolated(unsafe) private static var 已载入: 表?
-    /// 第一项是主题曲编号 → 条目，第二项是作品（MAL ID）→ 人工匹配的插入曲。
-    nonisolated(unsafe) private static var 已载入的人工匹配: (条目: [Int: 条目], 插入曲: [Int: [Int]])?
-
-    /// 数据维护添加的歌曲的种类（片头曲、片尾曲也可能是用户添加的）。
-    nonisolated(unsafe) private static var 已载入的添加种类: [Int: 动画主题曲.种类] = [:]
-    nonisolated(unsafe) private static var 已载入的显示信息: [Int: 人工显示信息] = [:]
-    nonisolated(unsafe) private static var 已载入的近似标签: [Int: 近似原因?] = [:]
-
     /// 动画里实际用的版本。映射只为其他阵容、其他版本写这一项；片头曲、片尾曲没写时用 MAL 的。
     struct 正确信息: Sendable {
         let 歌名: String?
@@ -113,35 +89,14 @@ nonisolated enum 主题曲映射 {
 
     static func 查找正确信息(_ 主题曲编号: Int) -> 正确信息? { 数据.正确[主题曲编号] }
 
-    /// 这首歌配上的是不是近似版本：后台改过的优先；后台换了别的歌时，映射里的标记不再适用。
-    static func 查找近似原因(_ 主题曲编号: Int) -> 近似原因? {
-        let manual = 人工匹配
-        if let value = 锁.withLock({ 已载入的近似标签[主题曲编号] }) { return value }
-        guard let reason = 数据.近似[主题曲编号] else { return nil }
-        guard let override = manual.条目[主题曲编号] else { return reason }
-        if case .歌曲(let song) = override, case .歌曲(let mapped)? = 数据.条目[主题曲编号], song.trackId == mapped.trackId { return reason }
-        return nil
-    }
+    /// 这首歌配上的是不是近似版本。
+    static func 查找近似原因(_ 主题曲编号: Int) -> 近似原因? { 数据.近似[主题曲编号] }
 
     /// 用户填写的、不在 Apple Music 里的歌曲信息。
-    static func 显示信息(_ 主题曲编号: Int) -> 人工显示信息? {
-        _ = 人工匹配
-        return 锁.withLock { 已载入的显示信息[主题曲编号] } ?? 数据.显示信息[主题曲编号]
-    }
+    static func 显示信息(_ 主题曲编号: Int) -> 显示信息内容? { 数据.显示信息[主题曲编号] }
 
-    /// 数据维护添加的歌曲的种类：映射里写的，或旧接口读到的。
-    private static func 添加种类(_ 主题曲编号: Int) -> 动画主题曲.种类? {
-        锁.withLock { 已载入的添加种类[主题曲编号] } ?? 数据.添加种类[主题曲编号]
-    }
-
-    private static var 人工匹配: (条目: [Int: 条目], 插入曲: [Int: [Int]]) {
-        锁.lock()
-        defer { 锁.unlock() }
-        if let 已载入的人工匹配 { return 已载入的人工匹配 }
-        let loaded = 载入人工匹配((try? Data(contentsOf: 主题曲映射存储.人工匹配URL)) ?? Data())
-        已载入的人工匹配 = loaded
-        return loaded
-    }
+    /// 数据维护添加的歌曲的种类。
+    private static func 添加种类(_ 主题曲编号: Int) -> 动画主题曲.种类? { 数据.添加种类[主题曲编号] }
 
     private static var 数据: 表 {
         锁.lock()
@@ -175,7 +130,7 @@ nonisolated enum 主题曲映射 {
         for (key, kind) in file.added ?? [:] {
             if let id = Int(key), let kind = 动画主题曲.种类(rawValue: kind) { added[id] = kind }
         }
-        var display: [Int: 人工显示信息] = [:]
+        var display: [Int: 显示信息内容] = [:]
         for (key, info) in file.display ?? [:] {
             if let id = Int(key) { display[id] = info }
         }
@@ -202,41 +157,16 @@ nonisolated enum 主题曲映射 {
         }
     }
 
-    private static func 载入人工匹配(_ data: Data) -> (条目: [Int: 条目], 插入曲: [Int: [Int]]) {
-        guard let file = try? JSONDecoder().decode(人工匹配文件.self, from: data) else { return ([:], [:]) }
-        var entries: [Int: 条目] = [:]
-        var inserts: [Int: [Int]] = [:]
-        var 添加种类: [Int: 动画主题曲.种类] = [:]
-        var 显示信息: [Int: 人工显示信息] = [:]
-        for item in file.items {
-            guard let id = Int(item.key) else { continue }
-            entries[id] = 转换(item.song)
-            if item.kind == "in" || item.added == true { inserts[item.malID, default: []].append(id) }
-            if item.added == true, let kind = 动画主题曲.种类(rawValue: item.kind) { 添加种类[id] = kind }
-            if let display = item.display { 显示信息[id] = display }
-        }
-        已载入的添加种类 = 添加种类
-        已载入的显示信息 = 显示信息
-        var 近似标签: [Int: 近似原因?] = [:]
-        for (key, value) in file.approximate ?? [:] {
-            guard let id = Int(key) else { continue }
-            近似标签[id] = .some(value.map { 近似原因(rawValue: $0) ?? .其他版本 })
-        }
-        已载入的近似标签 = 近似标签
-        return (entries, inserts)
-    }
-
-    /// nil 表示映射里没有这首主题曲，需要现场匹配。后台人工匹配的优先。
-    static func 查找(_ 主题曲编号: Int) -> 条目? { 人工匹配.条目[主题曲编号] ?? 数据.条目[主题曲编号] }
+    /// nil 表示映射里没有这首主题曲，需要现场匹配。
+    static func 查找(_ 主题曲编号: Int) -> 条目? { 数据.条目[主题曲编号] }
 
     static var 版本: String? { 数据.版本 }
 
-    /// 这部作品在映射里的插入曲（都在 Apple Music 里找到了），按 AnisongDB 的顺序，用户添加的在最前，后台人工匹配的在最后。名称先用日本商店的写法，界面显示的也是它。
+    /// 这部作品在映射里的插入曲（都在 Apple Music 里找到了），按 AnisongDB 的顺序，用户添加的在最前。名称先用日本商店的写法，界面显示的也是它。
     static func 插入曲(malID: Int) -> [动画主题曲] {
         let listed = 数据.插入曲[malID] ?? []
-        let manual = (人工匹配.插入曲[malID] ?? []).filter { !listed.contains($0) }
         // 用户添加的排在最前：卡片只列前几首，排在最后会被收进“查看全部”，采纳后像是没加上
-        let ordered = (manual + listed).filter { 添加种类($0) != nil } + listed.filter { 添加种类($0) == nil } + manual.filter { 添加种类($0) == nil }
+        let ordered = listed.filter { 添加种类($0) != nil } + listed.filter { 添加种类($0) == nil }
         return ordered.compactMap { key in
             if let display = 显示信息(key) {
                 return 动画主题曲(插入曲编号: -key, 标题: display.title, 歌手: display.artist, 别名: [], 种类: 添加种类(key) ?? .插入曲, 话数: display.episodes)
@@ -259,23 +189,15 @@ nonisolated enum 主题曲映射 {
         return known
     }
 
-    /// 下载了新的映射之后换用。
+    /// 下载了新的映射之后换用，并通知已经打开的详情页刷新主题曲。
     static func 重新载入() async {
         let loaded = await Task.detached(priority: .utility) { 载入(主题曲映射存储.当前URL) }.value
         锁.withLock { 已载入 = loaded }
+        NotificationCenter.default.post(name: 映射已更新通知, object: nil)
     }
 
-    /// 读取到新的人工匹配之后换用。内容不完整时返回 false，继续用上次的。
-    static func 换用人工匹配(_ data: Data) -> Bool {
-        guard (try? JSONDecoder().decode(人工匹配文件.self, from: data)) != nil else { return false }
-        let loaded = 载入人工匹配(data)
-        锁.withLock { 已载入的人工匹配 = loaded }
-        NotificationCenter.default.post(name: 人工匹配已更新通知, object: nil)
-        return true
-    }
-
-    /// 读取到新的人工匹配后发出，已经打开的详情页据此刷新主题曲。
-    static let 人工匹配已更新通知 = Notification.Name("PaperVNThemeSongOverridesDidChange")
+    /// 换用了新下载的映射后发出（后台的修改直接写进映射，采纳后静默下载）。
+    static let 映射已更新通知 = Notification.Name("PaperVNThemeSongMapDidChange")
 
     /// 下载的映射能完整读取时返回它的版本。
     static func 验证(_ data: Data) throws -> String {
@@ -295,8 +217,8 @@ nonisolated enum 主题曲映射存储 {
 
     static var 下载URL: URL { 目录.appending(path: 文件名) }
 
-    /// 后台人工匹配的缓存（和接口返回的内容相同）。
-    static var 人工匹配URL: URL { 目录.appending(path: "PaperVNThemeSongOverrides.json") }
+    /// 旧版下载的后台人工匹配缓存：后台的修改已经直接写进映射，不再使用。
+    static var 旧人工匹配URL: URL { 目录.appending(path: "PaperVNThemeSongOverrides.json") }
 
     static var 内置URL: URL? { Bundle.main.url(forResource: "PaperVNThemeSongMap", withExtension: "json") }
 
@@ -307,14 +229,20 @@ nonisolated enum 主题曲映射存储 {
     }
 
     /// App 更新后内置的映射不比下载的旧时，删掉不再使用的下载文件。
-    static func 清理过期的下载() {
+    static func 清理过期的下载() async {
+        try? FileManager.default.removeItem(at: 旧人工匹配URL)
+        if UserDefaults.standard.object(forKey: "themeSongOverrides.etag") != nil {
+            await MainActor.run {
+                UserDefaults.standard.removeObject(forKey: "themeSongOverrides.etag")
+            }
+        }
         guard FileManager.default.fileExists(atPath: 下载URL.path), 当前URL != 下载URL else { return }
         try? FileManager.default.removeItem(at: 下载URL)
     }
 }
 
 /// 主题曲映射的静默更新：启动和回到前台时检查清单（`https://papervn.jizpaper.com/themesongs/manifest.json`，
-/// 由 `deploy/vps/deploy-themesongs.sh` 发布，最多每 6 小时一次），有新版本就下载、解压、核对摘要、确认能完整读取后换用。
+/// 由服务器上的 theme-song-map.mjs 发布，后台每次修改都会发布新版本；最多每 10 分钟检查一次），有新版本就下载、解压、核对摘要、确认能完整读取后换用。
 /// 文件只有一两 MB，不需要后台下载会话；下载没完成时下次检查重新下载。不显示任何界面。
 actor 主题曲映射更新 {
     static let shared = 主题曲映射更新()
@@ -326,29 +254,17 @@ actor 主题曲映射更新 {
         #endif
         return URL(string: "https://papervn.jizpaper.com/themesongs/manifest.json")!
     }
-    private static let 检查间隔: TimeInterval = 6 * 60 * 60
+    /// 后台的修改直接写进映射，所以检查得比较勤：清单只有几百字节，映射内容变了才下载。
+    private static let 检查间隔: TimeInterval = 10 * 60
     private static let 上次检查键 = "themeSongMapUpdate.lastCheck"
 
-    private static var 人工匹配地址: URL {
-        #if DEBUG
-        // 调试用：-ThemeSongOverridesURL <地址> 改用本机的测试数据
-        if let value = UserDefaults.standard.string(forKey: "ThemeSongOverridesURL"), let url = URL(string: value) { return url }
-        #endif
-        return URL(string: "https://papervn.jizpaper.com/library-matches/theme-song-overrides")!
-    }
-    /// 回到前台时最多每分钟读取一次：按 ETag 请求，没有变化时不下载内容，采纳后回到 App 就能看到。
-    private static let 人工匹配检查间隔: TimeInterval = 60
-    private static let 人工匹配ETag键 = "themeSongOverrides.etag"
-
     private var 正在检查 = false
-    private var 上次检查人工匹配: Date?
 
     func 检查更新() async {
         guard !正在检查 else { return }
         正在检查 = true
         defer { 正在检查 = false }
-        await 检查人工匹配()
-        主题曲映射存储.清理过期的下载()
+        await 主题曲映射存储.清理过期的下载()
         // 在这里（不在主线程）先读入映射，打开详情页时不用等
         _ = 主题曲映射.版本
 
@@ -361,7 +277,9 @@ actor 主题曲映射更新 {
            Date().timeIntervalSince(last) < Self.检查间隔 {
             return
         }
-        defaults.set(Date(), forKey: Self.上次检查键)
+        await MainActor.run {
+            UserDefaults.standard.set(Date(), forKey: Self.上次检查键)
+        }
 
         let session = URLSession(configuration: .ephemeral)
         defer { session.finishTasksAndInvalidate() }
@@ -395,35 +313,5 @@ actor 主题曲映射更新 {
             return
         }
         await 主题曲映射.重新载入()
-    }
-
-    /// 后台人工匹配的结果按 ETag 静默读取，没有变化时不下载内容，读取失败时继续使用上次的。
-    private func 检查人工匹配() async {
-        var ignoresInterval = false
-        #if DEBUG
-        ignoresInterval = UserDefaults.standard.string(forKey: "ThemeSongOverridesURL") != nil
-        #endif
-        if !ignoresInterval, let 上次检查人工匹配, Date().timeIntervalSince(上次检查人工匹配) < Self.人工匹配检查间隔 { return }
-        上次检查人工匹配 = Date()
-        let defaults = UserDefaults.standard
-        var request = URLRequest(url: Self.人工匹配地址, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
-        if FileManager.default.fileExists(atPath: 主题曲映射存储.人工匹配URL.path),
-           let etag = defaults.string(forKey: Self.人工匹配ETag键) {
-            request.setValue(etag, forHTTPHeaderField: "If-None-Match")
-        }
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              let http = response as? HTTPURLResponse, http.statusCode == 200,
-              主题曲映射.换用人工匹配(data) else { return }
-        do {
-            var directory = 主题曲映射存储.目录
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            try directory.setResourceValues(values)
-            try data.write(to: 主题曲映射存储.人工匹配URL, options: .atomic)
-            defaults.set(http.value(forHTTPHeaderField: "ETag"), forKey: Self.人工匹配ETag键)
-        } catch {
-            return
-        }
     }
 }

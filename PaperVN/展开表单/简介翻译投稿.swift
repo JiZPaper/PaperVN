@@ -24,19 +24,19 @@ enum 简介翻译条目名称 {
             titles: titles,
             defaultTitle: defaultTitle,
             偏好: 标题语言(
-                rawValue: defaults.string(forKey: "preferredTitleLang") ?? ""
+                rawValue: defaults.string(forKey: App设置键.preferredTitleLang) ?? ""
             ) ?? .original,
             回退: 标题语言(
-                rawValue: defaults.string(forKey: "fallbackTitleLang") ?? ""
+                rawValue: defaults.string(forKey: App设置键.fallbackTitleLang) ?? ""
             ) ?? .original,
-            允许非官方: defaults.bool(forKey: "allowUnofficialTitles")
+            允许非官方: defaults.bool(forKey: App设置键.allowUnofficialTitles)
         )
     }
 
     /// 人名按原名显示时使用日文字体，与角色详情的规则一致。
     static func 偏好人名(name: String, original: String?) -> 标题工具.标题结果 {
         let 偏好 = 制作人员语言(
-            rawValue: UserDefaults.standard.string(forKey: "staffNameLang") ?? ""
+            rawValue: UserDefaults.standard.string(forKey: App设置键.staffNameLang) ?? ""
         ) ?? .romaji
         return 标题工具.标题结果(
             text: 人物名称工具.显示名称(name: name, original: original, 偏好: 偏好),
@@ -221,7 +221,6 @@ struct 简介翻译投稿页面: View {
     @State private var submittedResult: VNDB简介翻译投稿结果?
     @State private var entryRecords: [VNDB简介翻译投稿记录]?
     @State private var showsDiscardConfirmation = false
-    @State private var isScrolledToTop = true
 
     init(
         entry: VNDB简介翻译条目,
@@ -451,11 +450,6 @@ struct 简介翻译投稿页面: View {
                     }
                 }
             }
-            .onScrollGeometryChange(for: Bool.self) { geometry in
-                geometry.contentOffset.y <= -geometry.contentInsets.top + 1
-            } action: { _, isAtTop in
-                isScrolledToTop = isAtTop
-            }
             .interactiveDismissDisabled(hasUnsavedChanges || isSubmitting)
             .task {
                 await loadEntryRecordsIfNeeded()
@@ -494,20 +488,10 @@ struct 简介翻译投稿页面: View {
                 }
             }
         }
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 24)
-                .onEnded { value in
-                    guard hasUnsavedChanges,
-                          !isSubmitting,
-                          isScrolledToTop,
-                          value.translation.height > 90,
-                          abs(value.translation.height)
-                            > abs(value.translation.width) else {
-                        return
-                    }
-                    showsDiscardConfirmation = true
-                }
-        )
+        .弹窗尝试关闭时 {
+            guard hasUnsavedChanges, !isSubmitting else { return }
+            showsDiscardConfirmation = true
+        }
         .平台近全屏弹窗()
     }
 

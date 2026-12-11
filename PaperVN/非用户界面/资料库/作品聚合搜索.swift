@@ -81,26 +81,111 @@ struct 作品搜索结果: Identifiable, Hashable, Sendable, Codable {
 final class 作品聚合搜索 {
     static let shared = 作品聚合搜索()
 
-    private var 详情缓存: [String: 作品搜索结果] = [:]
-    nonisolated private static let 等待秒数: Double = 4
+    private struct 磁盘条目: Codable {
+        let savedAt: Date
+        let item: 作品搜索结果
+    }
 
-    ///智能搜索模型找到的作品的标题和封面：有 MAL ID 或 AniList ID 的向 AniList 批量读取，只在 Bangumi 上的读 Bangumi。
-    /// AniList 上没有的 MAL 作品（例如一些总集篇）再向 Bangumi 读（按作品映射里的 Bangumi 条目）。
+    private var 详情缓存: [String: 作品搜索结果] = [:]
+    private var 已载入磁盘缓存 = false
+    private var 磁盘缓存: [String: 磁盘条目] = [:]
+    nonisolated private static let 等待秒数: Double = 4
+    private static let 磁盘缓存有效期: TimeInterval = 30 * 86_400
+
+    private static var 磁盘缓存地址: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appending(path: "PaperVN", directoryHint: .isDirectory)
+            .appending(path: "WorkSearchDetails.json")
+    }
+
+    private func 确保磁盘缓存已载入() {
+        guard !已载入磁盘缓存 else { return }
+        已载入磁盘缓存 = true
+        guard let data = try? Data(contentsOf: Self.磁盘缓存地址),
+              let decoded = try? JSONDecoder().decode([String: 磁盘条目].self, from: data) else { return }
+        let now = Date()
+        磁盘缓存 = decoded.filter { now.timeIntervalSince($0.value.savedAt) < Self.磁盘缓存有效期 }
+        for (id, entry) in 磁盘缓存 {
+            详情缓存[id] = entry.item
+        }
+    }
+
+    private func 保存磁盘缓存(_ items: [作品搜索结果]) {
+        guard !items.isEmpty else { return }
+        let now = Date()
+        for item in items {
+            磁盘缓存[item.id] = 磁盘条目(savedAt: now, item: item)
+        }
+        // 控制磁盘缓存体积，保留最新 2000 条
+        if 磁盘缓存.count > 2000 {
+            let kept = 磁盘缓存.sorted { $0.value.savedAt > $1.value.savedAt }.prefix(2000)
+            磁盘缓存 = Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) })
+        }
+        let snapshot = 磁盘缓存
+        let url = Self.磁盘缓存地址
+        Task.detached(priority: .utility) {
+            guard let data = try? JSONEncoder().encode(snapshot) else { return }
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    private static func 按当前封面设置(_ item: 作品搜索结果) -> 作品搜索结果 {
+        var adjusted = item
+        adjusted.封面 = 作品封面.按设置(
+            item.封面,
+            malID: item.malID > 0 ? item.malID : nil,
+            bangumiID: item.bangumiID.map(String.init),
+            类型: item.类型
+        )
+        return adjusted
+    }
+
+    /// 批量读取作品的标题和封面：
+    /// 1. 优先读内存与 30 天磁盘缓存；
+    /// 2. 未命中的优先读本地名称库（已含 AniList extraLarge 封面与多语言标题），大幅砍掉对 `graphql.anilist.co` 的请求；
+    /// 3. 只有本地名称库未收录（或缺少封面）的作品才向 AniList / Bangumi 联网补齐。
     func 详情(_ 编号: [String]) async -> [String: 作品搜索结果] {
+        确保磁盘缓存已载入()
+        // 下面要在主线程上查作品映射，先确保它已在后台读好
+        await 作品映射.预载()
         var 结果: [String: 作品搜索结果] = [:]
+        var 未命中: [String] = []
+        var 已去重: Set<String> = []
+        for id in 编号 where 已去重.insert(id).inserted {
+            if let cached = 详情缓存[id] {
+                结果[id] = Self.按当前封面设置(cached)
+            } else {
+                未命中.append(id)
+            }
+        }
+        // 先查本地名称库（零网络请求）
+        if !未命中.isEmpty {
+            let localData = await 智能搜索引擎.shared.详情(未命中)
+            var 仍需联网: [String] = []
+            for id in 未命中 {
+                if let item = 智能搜索详情.作品(编号: id, localData[id]),
+                   let cover = item.封面, !cover.isEmpty {
+                    详情缓存[id] = item
+                    结果[id] = Self.按当前封面设置(item)
+                } else {
+                    仍需联网.append(id)
+                }
+            }
+            未命中 = 仍需联网
+        }
+        guard !未命中.isEmpty else { return 结果 }
+
         var 动画MAL: [Int] = [], 书籍MAL: [Int] = [], 动画AniList: [Int] = [], 书籍AniList: [Int] = []
         var Bangumi: [(String, 作品类型, Int)] = []
-        for id in 编号 {
-            if let cached = 详情缓存[id] {
-                结果[id] = cached
-                continue
-            }
+        for id in 未命中 {
             guard let parsed = 作品搜索结果.解析(id) else { continue }
             let 动画 = parsed.类型 == .anime
             if parsed.malID > 0 { 动画 ? 动画MAL.append(parsed.malID) : 书籍MAL.append(parsed.malID) }
             else if let ani = parsed.aniListID { 动画 ? 动画AniList.append(ani) : 书籍AniList.append(ani) }
             else if let bgm = parsed.bangumiID { Bangumi.append((id, parsed.类型, bgm)) }
         }
+        var 新联网结果: [作品搜索结果] = []
         if !(动画MAL + 书籍MAL + 动画AniList + 书籍AniList).isEmpty {
             struct 响应: Decodable {
                 struct 页: Decodable { let media: [AniList作品] }
@@ -125,15 +210,16 @@ final class 作品聚合搜索 {
                 let pages = [decoded.data.a, decoded.data.b, decoded.data.c, decoded.data.d]
                 for media in pages.flatMap({ $0?.media ?? [] }) {
                     // 按 AniList ID 查到的作品用请求时的编号（AniList 后来补上了 MAL ID 也一样）
-                    for item in media.结果(请求的编号: 编号) {
+                    for item in media.结果(请求的编号: 未命中) {
                         详情缓存[item.id] = item
-                        结果[item.id] = item
+                        结果[item.id] = Self.按当前封面设置(item)
+                        新联网结果.append(item)
                     }
                 }
             }
         }
         // AniList 上没有的：用作品映射里的 Bangumi 条目
-        for id in 编号 where 结果[id] == nil {
+        for id in 未命中 where 结果[id] == nil {
             guard let parsed = 作品搜索结果.解析(id), parsed.bangumiID == nil else { continue }
             let 分组 = parsed.类型 == .anime ? "anime" : "manga"
             let key = parsed.malID > 0 ? "mal-\(分组):\(parsed.malID)" : "aniList-\(分组):\(parsed.aniListID ?? 0)"
@@ -150,9 +236,11 @@ final class 作品聚合搜索 {
             for await item in group {
                 guard let (id, value) = item else { continue }
                 详情缓存[id] = value
-                结果[id] = value
+                结果[id] = Self.按当前封面设置(value)
+                新联网结果.append(value)
             }
         }
+        保存磁盘缓存(新联网结果)
         return 结果
     }
 
@@ -301,7 +389,8 @@ final class 作品聚合搜索 {
                 得分[item.id, default: 0] += 1 / Double(rank + 2)
                 标题来源[item.id, default: []].append(item.多语言标题)
                 if var existing = 合并[item.id] {
-                    existing.封面 = existing.封面 ?? item.封面
+                    // MAL 的封面只在别的平台都没有时用
+                    existing.封面 = 作品封面.选择([existing.封面, item.封面]) ?? existing.封面
                     existing.年份 = existing.年份 ?? item.年份
                     existing.格式 = existing.格式 ?? item.格式
                     合并[item.id] = existing
@@ -404,7 +493,7 @@ struct AniList作品: Decodable {
         }
     }
 
-    private func 结果(编号 requested: String, 类型 kind: 作品类型) -> 作品搜索结果 {
+    func 结果(编号 requested: String, 类型 kind: 作品类型) -> 作品搜索结果 {
         let parsed = 作品搜索结果.解析(requested)
         let malID = parsed?.malID ?? 0
         return 作品搜索结果(
@@ -419,8 +508,8 @@ struct AniList作品: Decodable {
                 罗马字: title.romaji,
                 英文: title.english
             ),
-            // 列表也用完整大小的封面，和详情页是同一张图
-            封面: coverImage?.extraLarge ?? coverImage?.large ?? coverImage?.medium,
+            // 列表也用完整大小的封面，和详情页是同一张图；“封面”设置选了 Bangumi番组计划时换成 Bangumi 的
+            封面: 作品封面.按设置(coverImage?.extraLarge ?? coverImage?.large ?? coverImage?.medium, malID: idMal, 类型: kind),
             年份: startDate?.year,
             格式: format?.replacingOccurrences(of: "_", with: " "),
             成人内容: isAdult ?? false

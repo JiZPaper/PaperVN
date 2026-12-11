@@ -25,8 +25,8 @@ struct 资料库编辑页面: View {
     @EnvironmentObject private var auth: 用户登录
     @EnvironmentObject private var bangumiAccount: Bangumi账户
 
-    @AppStorage("autoFillStartDate") private var autoFillStartDate = true
-    @AppStorage("autoFillFinishDate") private var autoFillFinishDate = true
+    @AppStorage(App设置键.autoFillStartDate) private var autoFillStartDate = true
+    @AppStorage(App设置键.autoFillFinishDate) private var autoFillFinishDate = true
 
     @State private var draft: 资料库编辑草稿
     @State private var originalDraft: 资料库编辑草稿
@@ -104,8 +104,8 @@ struct 资料库编辑页面: View {
                 if mode == .full {
                     datesSection
                     编辑页面游玩路径区域(vnID: vnID)
-                    编辑页面游戏文件夹区域(vnID: vnID)
                     tagsSection
+                    编辑页面游戏文件夹区域(vnID: vnID)
                 }
             }
             .onChange(of: draft.status) { _, status in
@@ -127,23 +127,12 @@ struct 资料库编辑页面: View {
                         Label("关闭", systemImage: "xmark")
                     }
                     .disabled(isSaving)
-                    .confirmationDialog(
-                        "要放弃更改吗？",
+                    .放弃更改确认(
                         isPresented: $showDiscardAlert,
-                        titleVisibility: .visible
-                    ) {
-                        Button("保存更改") {
-                            Task {
-                                await save()
-                            }
-                        }
-
-                        Button("放弃更改", role: .destructive) {
-                            dismiss()
-                        }
-                    } message: {
-                        Text("尚未保存的状态、评分、日期或标签将会丢失。")
-                    }
+                        message: "尚未保存的状态、评分、日期或标签将会丢失。",
+                        保存: { Task { await save() } },
+                        放弃: { dismiss() }
+                    )
                 }
 
                 ToolbarItem(placement: .confirmationAction) {
@@ -173,19 +162,10 @@ struct 资料库编辑页面: View {
         .task(id: vnID) {
             await loadReleasesIfNeeded()
         }
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 24)
-                .onEnded { value in
-                    guard hasChanges,
-                          !isSaving,
-                          value.translation.height > 90,
-                          abs(value.translation.height)
-                            > abs(value.translation.width) else {
-                        return
-                    }
-                    showDiscardAlert = true
-                }
-        )
+        .弹窗尝试关闭时 {
+            guard hasChanges, !isSaving else { return }
+            showDiscardAlert = true
+        }
         .alert(
             "无法保存",
             isPresented: Binding(
@@ -510,7 +490,7 @@ struct 资料库编辑页面: View {
                 .buttonStyle(.borderless)
                 .accessibilityLabel("清除日期")
             } else {
-                Button("添加日期") {
+                Button("操作.添加日期") {
                     date.wrappedValue = Calendar.current.startOfDay(for: Date())
                 }
                 .buttonStyle(.borderless)

@@ -104,8 +104,40 @@ build_slice() {
     xcrun strip -S -x "$work/out/$name/libKiriKiriCore.a" 2>/dev/null || true
 }
 
+# macOS 版：引擎本体还没有移植（没有 OpenGL ES），先只编 FFmpeg 影片和 Ogg Vorbis 解码，给 NScripter、YU-RIS 用
+build_macos_media_slice() {
+    local triplet=arm64-osx-papervn name=macos-arm64
+    local installed="$work/$name"
+    for attempt in 1 2 3; do
+        if (cd "$package_dir/vcpkg" && "$VCPKG_ROOT/vcpkg" install --allow-unsupported \
+                --triplet "$triplet" --host-triplet arm64-osx --x-install-root="$installed"); then
+            break
+        fi
+        [ "$attempt" = 3 ] && exit 1
+    done
+    cmake -S "$package_dir" -B "$work/build-$name" -G Ninja \
+        -DPAPERVN_MEDIA_ONLY=ON \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+        -DVCPKG_TARGET_TRIPLET="$triplet" \
+        -DVCPKG_INSTALLED_DIR="$installed" \
+        -DVCPKG_MANIFEST_MODE=OFF \
+        -DVCPKG_OVERLAY_TRIPLETS="$package_dir/vcpkg/triplets" \
+        -DCMAKE_OSX_ARCHITECTURES=arm64 \
+        -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0
+    cmake --build "$work/build-$name" --target papervn_media
+    local lib="$installed/$triplet/lib" libs=()
+    # bz2、lzma 是 FFmpeg 读封装格式用的；iconv 用系统的
+    for dep in avformat avcodec swscale swresample avutil vorbisfile vorbis ogg bz2 lzma; do libs+=("$lib/lib$dep.a"); done
+    mkdir -p "$work/out/$name"
+    libtool -static -no_warning_for_no_symbols -o "$work/out/$name/libKiriKiriCore.a" \
+        "$work/build-$name/libpapervn_media.a" "${libs[@]}" 2>/dev/null
+    xcrun strip -S -x "$work/out/$name/libKiriKiriCore.a" 2>/dev/null || true
+}
+
 build_slice arm64-ios-simulator-papervn iphonesimulator ios-arm64-simulator ios-simulator
 build_slice arm64-ios-papervn iphoneos ios-arm64 ios
+build_macos_media_slice
 
 headers="$work/out/Headers"
 # 头文件放在 Headers/KiriKiriCore/，免得和其他 xcframework 的 module.modulemap 撞在同一个 include 里
@@ -122,6 +154,7 @@ rm -rf "$xcframework"
 xcodebuild -create-xcframework \
     -library "$work/out/ios-arm64/libKiriKiriCore.a" -headers "$headers" \
     -library "$work/out/ios-arm64-simulator/libKiriKiriCore.a" -headers "$headers" \
+    -library "$work/out/macos-arm64/libKiriKiriCore.a" -headers "$headers" \
     -output "$xcframework"
 
 # 5. krkr2 自带界面（菜单、提示）用到的资源和默认字体

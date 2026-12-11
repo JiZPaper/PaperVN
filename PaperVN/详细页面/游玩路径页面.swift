@@ -22,6 +22,16 @@ struct 游玩路径页面: View {
         return 中心.时间段(作品: vnID)
     }
 
+    private var 所有按天: [按天游玩记录] {
+        guard let vnID else { return 中心.按天 }
+        return 中心.按天(作品: vnID)
+    }
+
+    /// 最早和最晚玩的时间，按天的记录取那一天的开始。
+    private var 所有开始时间: [Date] {
+        所有时间段.map(\.startedAt) + 所有按天.compactMap { $0.开始(日历) }
+    }
+
     private var 当前范围: DateInterval {
         日历.dateInterval(of: 周期.日历单位, for: 基准日期) ?? DateInterval(start: 基准日期, duration: 86400)
     }
@@ -33,10 +43,39 @@ struct 游玩路径页面: View {
             .sorted { $0.startedAt > $1.startedAt }
     }
 
+    private var 范围内按天: [按天游玩记录] {
+        游玩路径统计.范围内按天(所有按天, 范围: 当前范围, 日历: 日历).map(\.记录)
+    }
+
+    /// 时间段和按天的记录混排，新的在前。
+    private enum 记录项: Identifiable {
+        case 时间段(游玩时间段)
+        case 按天(按天游玩记录, Date)
+
+        var id: String {
+            switch self {
+            case let .时间段(session): "s-\(session.id)"
+            case let .按天(day, _): "d-\(day.id)"
+            }
+        }
+
+        var 时间: Date {
+            switch self {
+            case let .时间段(session): session.startedAt
+            case let .按天(_, start): start
+            }
+        }
+    }
+
+    private var 范围内记录: [记录项] {
+        let days = 游玩路径统计.范围内按天(所有按天, 范围: 当前范围, 日历: 日历).map { 记录项.按天($0.记录, $0.开始) }
+        return (范围内时间段.map(记录项.时间段) + days).sorted { $0.时间 > $1.时间 }
+    }
+
     private var 可前往下一周期: Bool { 当前范围.end <= .now }
 
     private var 可前往上一周期: Bool {
-        guard let earliest = 所有时间段.map(\.startedAt).min() else { return false }
+        guard let earliest = 所有开始时间.min() else { return false }
         return 当前范围.start > earliest
     }
 
@@ -60,7 +99,7 @@ struct 游玩路径页面: View {
         平台滚动页面 {
             Section {
                 LabeledContent("游玩时长") {
-                    Text(verbatim: 游玩路径统计.时长文本(游玩路径统计.总秒数(所有时间段)))
+                    Text(verbatim: 游玩路径统计.时长文本(游玩路径统计.总秒数(所有时间段, 按天: 所有按天)))
                 }
             } footer: {
                 if let error = 中心.错误 {
@@ -81,6 +120,10 @@ struct 游玩路径页面: View {
                 周期标题
                     .listRowSeparator(.hidden)
                 时长图表
+            } footer: {
+                if 周期 == .日, !范围内按天.isEmpty {
+                    Text("PotatoVN只记录每日游玩时长，因此这些时间不会显示在此图表中。")
+                }
             }
 
             if 周期 != .年, !范围内时间段.isEmpty {
@@ -93,10 +136,13 @@ struct 游玩路径页面: View {
                 作品排行区域
             }
 
-            if !范围内时间段.isEmpty {
+            if !范围内记录.isEmpty {
                 Section("记录") {
-                    ForEach(范围内时间段.prefix(100)) { session in
-                        记录行(session)
+                    ForEach(范围内记录.prefix(100)) { item in
+                        switch item {
+                        case let .时间段(session): 记录行(session)
+                        case let .按天(day, start): 按天记录行(day, 开始: start)
+                        }
                     }
                 }
             }
@@ -105,18 +151,18 @@ struct 游玩路径页面: View {
         .refreshable { await 中心.刷新(强制: true) }
         .onAppear {
             // 单部作品可能很久没玩了，打开时直接显示最后玩的那个周期
-            if vnID != nil, !已定位最近, let last = 所有时间段.map(\.startedAt).max() {
+            if vnID != nil, !已定位最近, let last = 所有开始时间.max() {
                 基准日期 = last
                 已定位最近 = true
             }
         }
-        .task(id: 中心.时间段.count) { await 加载作品标题() }
+        .task(id: 中心.时间段.count + 中心.按天.count) { await 加载作品标题() }
     }
 
     private var 周期标题: some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: 游玩路径统计.时长文本(游玩路径统计.总秒数(范围内时间段, 范围: 当前范围)))
+                Text(verbatim: 游玩路径统计.时长文本(游玩路径统计.总秒数(范围内时间段, 按天: 所有按天, 范围: 当前范围, 日历: 日历)))
                     .font(.title2.weight(.bold))
                     .contentTransition(.numericText())
                 Text(verbatim: 周期文本)
@@ -125,20 +171,27 @@ struct 游玩路径页面: View {
                     .contentTransition(.numericText())
             }
             Spacer()
-            Button {
-                移动周期(-1)
-            } label: {
-                Label("上一个", systemImage: "chevron.left")
-                    .labelStyle(.iconOnly)
+            // 右箭头贴齐卡片右边，两个箭头中心相距约44pt
+            HStack(spacing: 8) {
+                Button {
+                    移动周期(-1)
+                } label: {
+                    Label("上一个", systemImage: "chevron.left")
+                        .labelStyle(.iconOnly)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .disabled(!可前往上一周期)
+                Button {
+                    移动周期(1)
+                } label: {
+                    Label("下一个", systemImage: "chevron.right")
+                        .labelStyle(.iconOnly)
+                        .frame(width: 28, height: 28, alignment: .trailing)
+                        .contentShape(Rectangle())
+                }
+                .disabled(!可前往下一周期)
             }
-            .disabled(!可前往上一周期)
-            Button {
-                移动周期(1)
-            } label: {
-                Label("下一个", systemImage: "chevron.right")
-                    .labelStyle(.iconOnly)
-            }
-            .disabled(!可前往下一周期)
         }
         .buttonStyle(.borderless)
     }
@@ -166,7 +219,7 @@ struct 游玩路径页面: View {
     // MARK: 图表
 
     private var 时长图表: some View {
-        let buckets = 游玩路径统计.分桶(所有时间段, 范围: 当前范围, 单位: 周期.分桶单位, 日历: 日历)
+        let buckets = 游玩路径统计.分桶(所有时间段, 按天: 所有按天, 范围: 当前范围, 单位: 周期.分桶单位, 日历: 日历)
         // 少于两小时的周期用分钟作单位，纵轴的数字才不会全是小数
         let usesMinutes = (buckets.map(\.秒数).max() ?? 0) < 7200
         return Chart(buckets) { bucket in
@@ -261,7 +314,7 @@ struct 游玩路径页面: View {
 
     @ViewBuilder
     private var 作品排行区域: some View {
-        let ranking = 游玩路径统计.作品排行(范围内时间段, 范围: 当前范围)
+        let ranking = 游玩路径统计.作品排行(范围内时间段, 按天: 范围内按天, 范围: 当前范围, 日历: 日历)
         if !ranking.isEmpty {
             Section("作品") {
                 ForEach(ranking, id: \.vn) { item in
@@ -304,6 +357,29 @@ struct 游玩路径页面: View {
         }
     }
 
+    /// 只知道日期和时长，不写起止时刻。
+    private func 按天记录行(_ day: 按天游玩记录, 开始 start: Date) -> some View {
+        VStack(alignment: .leading, spacing: 列表行布局.主副标题间距) {
+            if vnID == nil {
+                作品标题(day.vn)
+                    .lineLimit(1)
+            }
+            HStack(alignment: .firstTextBaseline) {
+                Text(verbatim: 中西文间距.去除空格(start.formatted(.dateTime.month().day())))
+                    .font(.subheadline)
+                    .monospacedDigit()
+                Spacer(minLength: 12)
+                Text(verbatim: 游玩路径统计.时长文本(TimeInterval(day.seconds)))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+            Text(verbatim: day.client.name)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
     private func 记录时间文本(_ session: 游玩时间段) -> String {
         let start = session.startedAt.formatted(.dateTime.month().day().hour().minute())
         let end = 日历.isDate(session.startedAt, inSameDayAs: session.endedAt)
@@ -323,7 +399,7 @@ struct 游玩路径页面: View {
 
     private func 加载作品标题() async {
         guard vnID == nil else { return }
-        let ids = Array(Set(中心.时间段.map(\.vn))).filter { 作品内容[$0] == nil }.sorted()
+        let ids = Array(Set(中心.时间段.map(\.vn) + 中心.按天.map(\.vn))).filter { 作品内容[$0] == nil }.sorted()
         guard !ids.isEmpty, let items = try? await VNDB探索服务.shared.视觉小说(编号: ids) else { return }
         for item in items { 作品内容[item.id] = 作品列表行内容(item, 标题: 标题偏好) }
     }
@@ -349,37 +425,23 @@ struct 游玩路径占位页面: View {
 }
 
 /// 资料库编辑页面中的游玩路径：这部作品的游玩时长，轻点后查看完整数据。
-/// 已有 App 传入数据、但这部作品还没有玩过时不显示。
+/// 这部作品没有游玩记录时不显示。
 struct 编辑页面游玩路径区域: View {
     let vnID: String
 
     @ObservedObject private var 中心 = 游玩路径中心.shared
-    @ObservedObject private var account = PaperAccount账户.shared
 
     private var 时间段: [游玩时间段] { 中心.时间段(作品: vnID) }
+    private var 按天: [按天游玩记录] { 中心.按天(作品: vnID) }
 
     var body: some View {
-        if !时间段.isEmpty {
+        if !时间段.isEmpty || !按天.isEmpty {
             Section("游玩路径") {
                 NavigationLink {
                     游玩路径页面(vnID: vnID)
                 } label: {
                     LabeledContent("游玩时长") {
-                        Text(verbatim: 游玩路径统计.时长文本(游玩路径统计.总秒数(时间段)))
-                    }
-                }
-            }
-        } else if !中心.有数据来源, !account.isLoggedIn || 中心.已加载 {
-            Section("游玩路径") {
-                if account.isLoggedIn {
-                    Text("在第三方模拟器中登录Paper账户以查看此数据。")
-                        .foregroundStyle(.secondary)
-                } else {
-                    NavigationLink {
-                        游玩路径页面(vnID: vnID)
-                    } label: {
-                        Text("在第三方模拟器中登录Paper账户以查看此数据。")
-                            .foregroundStyle(.secondary)
+                        Text(verbatim: 游玩路径统计.时长文本(游玩路径统计.总秒数(时间段, 按天: 按天)))
                     }
                 }
             }

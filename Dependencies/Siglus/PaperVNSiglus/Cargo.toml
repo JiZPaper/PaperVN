@@ -16,6 +16,12 @@ siglus_scene_vm = { path = "../../../../第三方源码/siglus_rs/crates/siglus_
 siglus_assets = { path = "../../../../第三方源码/siglus_rs/crates/siglus_assets" }
 siglus_key_recovery = { path = "../../../../第三方源码/siglus_rs/crates/siglus_key_recovery" }
 
+# macOS 版的画面宿主（src/mac_host.rs）
+[target.'cfg(target_os = "macos")'.dependencies]
+anyhow = "1"
+pollster = "0.3"
+raw-window-handle = "0.6"
+
 # 和 siglus_rs 的发布配置一致
 [profile.release]
 strip = true

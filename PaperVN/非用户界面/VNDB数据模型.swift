@@ -34,9 +34,8 @@ enum 搜索设置偏好 {
 
     /// iPhone 默认独立；iPad 没有这个开关，保持原来的不独立
     @MainActor
-    static var 独立搜索Tab默认值: Bool {
-        UIDevice.current.userInterfaceIdiom != .pad
-    }
+    /// iPad 的 Sidebar 布局始终不用独立搜索 Tab（见 iPadPaperVNRoot），这个值只影响 Tab 栏布局（iPhone、iPad 窄窗口）。
+    static var 独立搜索Tab默认值: Bool { true }
 
     /// 暂时隐藏“设置”>“搜索”里的开关
     static let 显示独立搜索Tab开关 = false
@@ -789,10 +788,6 @@ struct 用户列表项目: Codable, Identifiable, Hashable {
         return 用户列表筛选.allCases.first(where: { $0.labelID == id })
     }
 
-    var primaryLabel: String? {
-        primaryStatus?.localizedString
-    }
-
     /// 作品带有的标签（不含状态与“已投票”）。
     var 标签ID: Set<Int> {
         Set(labels?.filter(\.可作为标签).map(\.id) ?? [])
@@ -1050,18 +1045,6 @@ struct 视觉小说标签: Codable, Hashable {
     let spoiler: Int
     let lie: Bool?
     let category: String?
-
-    var categoryTitle: String {
-        switch category {
-        case "ero": return String(localized: "色情")
-        case "tech": return String(localized: "技术")
-        default: return String(localized: "内容")
-        }
-    }
-
-    var isMajorSpoiler: Bool {
-        spoiler >= 2
-    }
 
     var isAdultContent: Bool {
         category == "ero"
@@ -1415,7 +1398,6 @@ enum 探索视觉小说来源: Hashable, Codable, Identifiable, Sendable {
         }
     }
 
-    static let homeFeeds: [Self] = [.popular, .topRated, .recent, .upcoming]
 }
 
 enum 探索发行来源: Hashable, Codable, Identifiable, Sendable {

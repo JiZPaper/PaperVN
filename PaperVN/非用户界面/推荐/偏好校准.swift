@@ -21,15 +21,6 @@ struct 偏好校准记录: Codable, Hashable, Identifiable, Sendable {
         self.visualNovel = visualNovel
     }
 
-    var recommendationSignal: Double {
-        switch score {
-        case 1: return -1
-        case 2: return -0.45
-        case 3: return 0
-        case 4: return 0.45
-        default: return 0.85
-        }
-    }
 }
 
 @MainActor
@@ -101,8 +92,6 @@ final class 偏好校准中心: ObservableObject {
             mergeFromICloudIfEnabled()
         }
     }
-
-    var recordCount: Int { records.count }
 
     func score(for visualNovelID: String) -> Int? {
         records[visualNovelID]?.score

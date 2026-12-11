@@ -42,14 +42,16 @@ python3 "Tools/收集Paparu视觉小说图像数据集.py" --skip-bangumi
 
 # 智能搜索模型
 
-搜索页的智能搜索模型（Paper智能）是一个在设备上运行的名称模糊匹配模型（`PaperVNSmartSearch.pvss`），App 安装包里预装了一份，更新放在 `https://r2-papervn.jizpaper.com/Resources/PaperVNSmartSearch-v4.pvss`（格式 4；旧版 App 只认得格式 3，仍从 `Resources/PaperVNSmartSearch.pvss` 下载，那个文件不要覆盖）。模型文件超过 GitHub 的 100 MB 限制，不进仓库：克隆后先运行 `Tools/R2模型.sh 下载`（`archive.sh` 会自动运行），它按 `Tools/R2模型清单.txt` 从 R2 的 `Build/` 目录下载并核对校验值；换了新模型要运行 `Tools/R2模型.sh 发布 PaperVN/Resources/PaperVNSmartSearch.pvss` 上传并更新清单，再提交清单。`Build/` 只给开发用，App 不读取，上传不会触发更新提示。仓库里有 App 端的读取、搜索代码（`PaperVN/智能搜索/`，公开的 `Packages/Paper Intelligence` 和服务器的 `deploy/vps/hiro-search.mjs` 是同一套逻辑，要一起改），训练方式与数据不公开。
+搜索页的智能搜索模型（Paper智能）在设备上做名称模糊匹配，搜索不向任何平台发请求，结果卡片的内容也来自设备，只有封面图片联网读取。从格式 5 起分成两部分：
 
-发布新模型时，`PaperVN/Resources/PaperVNSmartSearch.pvss` 必须和 R2 上的文件一致，否则装好 App 的用户会马上收到一次没有必要的更新提示：
+- **名称库**：每个条目（视觉小说、角色、会社、制作人员、动画、漫画、轻小说）的全部名字、热度、作品组，以及搜索结果卡片要显示的详情。服务器上只有这一份（`/srv/papervn/library-matches/names/`，按类型和编号区间分片），后台“作品标题”和每天的新作品都直接写进它，发布到 `https://papervn.jizpaper.com/names/`（`PaperVN服务/deploy/vps/name-library.mjs`）。App 只下载 sha256 有变化的分片（`PaperVN/智能搜索/智能搜索模型下载.swift`）。
+- **排序器**：排序器权重、读音表和召回参数，只在重新训练时改变，作为名称库的一个文件一起发布。
 
-```sh
-R2_ACCOUNT_ID=… R2_ACCESS_KEY_ID=… R2_SECRET_ACCESS_KEY=… R2_BUCKET=papervn \
-  python3 Tools/上传到R2.py PaperVN/Resources/PaperVNSmartSearch.pvss Resources/PaperVNSmartSearch-v4.pvss
-```
+名称索引和读音索引不下发：App 在设备上从名称库构建模型文件（`Packages/Paper Intelligence` 的 `智能搜索索引构建`，第一次启动和名称库更新后各一次，几秒），服务器也用同样的方式构建（`PaperVN服务/deploy/vps/name-library.mjs` 的 `buildModel`）。两边必须逐字节一致，并且和训练时的索引一致：改构建方式后要跑 `node ../PaperVN服务/deploy/vps/name-library.mjs parity …` 并对比 App 构建出的文件。搜索代码只有两份：App 直接使用的公开 `Packages/Paper Intelligence`（Debug 下也按 `-O` 编译）和服务器的 `PaperVN服务/deploy/vps/hiro-search.mjs`，改搜索逻辑时两边一起改。训练方式与数据不公开。
+
+App 安装包里预装一份名称库（`PaperVN/Resources/PaperVNNames.pvsn`，约 30 MB）。它不进仓库：克隆后先运行 `Tools/R2模型.sh 下载`（`archive.sh` 会自动运行），它按 `Tools/R2模型清单.txt` 从 R2 的 `Build/` 目录下载并核对校验值。打包前用服务器上最新的名称库重新生成（`node ../PaperVN服务/deploy/vps/name-library.mjs bundle <发布目录> PaperVN/Resources/PaperVNNames.pvsn`），再运行 `Tools/R2模型.sh 发布 PaperVN/Resources/PaperVNNames.pvsn` 上传并更新清单，提交清单。预装的比服务器旧也没关系，App 启动后只补下载有变化的分片。
+
+已发布的旧版 App 用的格式 3 模型仍在 `https://r2-papervn.jizpaper.com/Resources/PaperVNSmartSearch.pvss`，不要覆盖或删除（格式 4 没有发布过）。
 
 # “为你推荐”模型
 
@@ -73,7 +75,7 @@ Tools/构建Siglus.sh     # siglus_rs（MPL-2.0）→ Dependencies/Siglus/Siglus
 Tools/构建KiriKiri.sh   # krkr2（MIT）→ Dependencies/KiriKiri/KiriKiriCore.xcframework 和界面资源，第一次约 1 小时
 ```
 
-源码放在仓库外的 `../第三方源码/`：`siglus_rs`、`krkr2`、`vcpkg`（`git clone` 对应仓库即可，提交号记在 `Dependencies/Siglus/SIGLUS_RS_COMMIT` 和 `Dependencies/KiriKiri/KRKR2_COMMIT`）。需要 rustup（`aarch64-apple-ios`、`aarch64-apple-ios-sim`）以及 Homebrew 的 `nasm`、`yasm`、`bison`。PaperVN 对 krkr2 的修改在 `Dependencies/KiriKiri/patches/krkr2-ios.patch`，脚本会自动打上；两个脚本都会顺便更新许可页面用的依赖列表（`deploy/vps/legal/license/`）。
+源码放在仓库外的 `../第三方源码/`：`siglus_rs`、`krkr2`、`vcpkg`（`git clone` 对应仓库即可，提交号记在 `Dependencies/Siglus/SIGLUS_RS_COMMIT` 和 `Dependencies/KiriKiri/KRKR2_COMMIT`）。需要 rustup（`aarch64-apple-ios`、`aarch64-apple-ios-sim`）以及 Homebrew 的 `nasm`、`yasm`、`bison`。PaperVN 对 krkr2 的修改在 `Dependencies/KiriKiri/patches/krkr2-ios.patch`，脚本会自动打上；两个脚本都会顺便更新许可页面用的依赖列表（`PaperVN服务/deploy/vps/legal/license/`）。
 
 # 归档与上传
 

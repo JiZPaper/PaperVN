@@ -4,8 +4,6 @@ import SwiftUI
 
 import UIKit
 
-private typealias PaperVNCachedImage = UIImage
-
 private enum 资料库删除来源: Equatable {
     case swipe
     case contextMenu
@@ -18,94 +16,7 @@ private struct 资料库删除请求: Identifiable {
     var id: String { item.id }
 }
 
-private enum 图片加载错误: Error {
-    case invalidResponse
-    case httpStatus(Int)
-    case invalidImageData
-
-    var shouldRetry: Bool {
-        switch self {
-        case .invalidResponse, .invalidImageData:
-            return true
-        case .httpStatus(let statusCode):
-            return statusCode == 408 || statusCode == 429
-                || (500...599).contains(statusCode)
-        }
-    }
-}
-
-private actor 图片数据请求协调器 {
-    static let shared = 图片数据请求协调器()
-
-    private struct Key: Hashable {
-        let url: URL
-        let bypassingCache: Bool
-    }
-
-    private var tasks: [Key: Task<Data, Error>] = [:]
-
-    func data(
-        from url: URL,
-        bypassingCache: Bool
-    ) async throws -> Data {
-        let key = Key(url: url, bypassingCache: bypassingCache)
-        if let existing = tasks[key] {
-            return try await existing.value
-        }
-
-        let task = Task {
-            try await Self.fetchData(
-                from: url,
-                bypassingCache: bypassingCache
-            )
-        }
-        tasks[key] = task
-
-        do {
-            let data = try await task.value
-            tasks[key] = nil
-            return data
-        } catch {
-            tasks[key] = nil
-            throw error
-        }
-    }
-
-    private static func fetchData(
-        from url: URL,
-        bypassingCache: Bool
-    ) async throws -> Data {
-        var request = URLRequest(
-            url: url,
-            cachePolicy: bypassingCache
-                ? .reloadIgnoringLocalCacheData
-                : .useProtocolCachePolicy,
-            timeoutInterval: 30
-        )
-        if bypassingCache {
-            request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-        }
-
-        let (data, httpResponse) = try await PaperVNConnect网络设置.发送图片请求(
-            request,
-            session: .shared
-        )
-        guard (200...299).contains(httpResponse.statusCode) else {
-            throw 图片加载错误.httpStatus(httpResponse.statusCode)
-        }
-        guard !data.isEmpty else {
-            throw 图片加载错误.invalidImageData
-        }
-        return data
-    }
-}
-
-private struct 已加载图片资源 {
-    let image: PaperVNCachedImage
-    let data: Data
-}
-
-private struct 资料库排序选择: Equatable {
+struct 资料库排序选择: Equatable {
     var sort: 用户列表排序
     var isDescending: Bool
 
@@ -118,6 +29,48 @@ private struct 资料库排序选择: Equatable {
     }
 }
 
+struct 资料库列表快照键: Equatable {
+    let 修订号: Int
+    let 类型: 作品类型
+    let 状态: 资料库状态?
+    let 标签IDs: Set<Int>
+    let 仅未下载完: Bool
+    let 合并特别篇: Bool
+    let 分开未发行: Bool
+    let 排序: 资料库排序选择
+    let 偏好语言: 标题语言
+    let 回退语言: 标题语言
+    let 允许非官方标题: Bool
+}
+
+struct 资料库列表快照 {
+    var listItems: [用户列表项目] = []
+    var otherEntries: [本地资料库条目] = []
+    var 特别篇分组: [String: [本地资料库条目]] = [:]
+    var 未发行IDs: Set<String> = []
+    var 标签作品数: [Int: Int] = [:]
+
+    var 有作品: Bool {
+        !listItems.isEmpty || !otherEntries.isEmpty
+    }
+}
+
+/// 按输入键缓存资料库筛选与排序结果：
+/// 首次渲染以及资料库修订号或筛选条件变化时在 `body` 内同步计算，避免依赖 `.onAppear`/`.onChange`
+/// 延后一帧写入 `@State` 导致先闪出“无作品”再加载；无关重绘（弹窗、多选、搜索等）直接 O(1) 命中缓存。
+final class 资料库列表缓存 {
+    private var 已计算键: 资料库列表快照键?
+    private var 快照 = 资料库列表快照()
+
+    func 获取(键: 资料库列表快照键, 计算: () -> 资料库列表快照) -> 资料库列表快照 {
+        if 已计算键 != 键 {
+            快照 = 计算()
+            已计算键 = 键
+        }
+        return 快照
+    }
+}
+
 private struct 资料库自动加载标识: Equatable {
     let isSyncEnabled: Bool
     let token: String
@@ -126,6 +79,11 @@ private struct 资料库自动加载标识: Equatable {
     let isRestoringSession: Bool
     /// 资料库所有者变化（登录或退出 Paper Account 等）时重新载入。
     let owner: String?
+    /// 已登录的其他平台变化（如登录 Bangumi / MAL 后）时重新载入。
+    let syncedPlatforms: [资料库平台]
+    let bangumiRestoringWithoutProfile: Bool
+    /// 本地解密失败后重试恢复时重新触发自动载入。
+    let loadFailed: Bool
 }
 
 #if canImport(SwiftUI, _version: 8.0.85) // iOS 27.1 SDK（iPhone Duo API）
@@ -182,12 +140,21 @@ struct 资料库: View {
     @EnvironmentObject private var auth: 用户登录
     @EnvironmentObject private var kunAccount: 鲲Galgame账户
     @EnvironmentObject private var parentalControls: 家长控制中心
+    @EnvironmentObject private var bangumiAccount: Bangumi账户
     @EnvironmentObject private var myAnimeListAccount: MyAnimeList账户
-    @StateObject private var apiService = VNDB服务.shared
+    /// 不直接观察全局 VNDB服务 单例：列表错误弹窗改用本页 `@State apiErrorMessage`，避免后台请求状态波动触发整个资料库重绘。
+    private let apiService = VNDB服务.shared
+    @State private var apiErrorMessage: String?
     @ObservedObject private var library = 本地资料库.shared
-    /// 不直接观察 PaperVN Sync：同步进度变化很频繁，资料库只需要知道 VNDB 是否正在导入（见 `vndb导入中`）。
+    /// 不直接观察 PaperVN Sync：同步进度变化很频繁，资料库只需要知道哪些平台正在同步（见 `同步中平台`）。
     private let sync = PaperVNSync中心.shared
-    @State private var vndb导入中 = false
+    @State private var 同步中平台: Set<资料库平台>
+    /// 同步状态布尔副本：只在开始/结束时变化，避免高频进度刷新重绘整个列表。
+    @State private var 云端同步中: Bool
+    @State private var bangumi导入中: Bool
+    @State private var 动画漫画同步中: Bool
+    /// 正在执行 `loadList` 的并发数（Paper Cloud 同步、VNDB / Bangumi / 动画漫画导入期间当前类型本地仍为空时保持加载占位）。
+    @State private var 自动载入中计数 = 0
     /// 右上角同步任务按钮显示的同步状态：需要确认、正在同步、失败或有缺失的作品。
     @State private var 同步提示: 同步状态提示?
     @State private var 显示同步任务 = false
@@ -197,21 +164,35 @@ struct 资料库: View {
     private var paperVNSyncEnabled = PaperVNSync中心.默认启用
     @StateObject private var blurRevealConfirmation = 模糊解除确认器()
 
-    @AppStorage("preferredTitleLang")
+    @AppStorage(App设置键.preferredTitleLang)
     private var preferredTitleLang: 标题语言 = .original
-    @AppStorage("fallbackTitleLang")
+    @AppStorage(App设置键.fallbackTitleLang)
     private var fallbackTitleLang: 标题语言 = .original
-    @AppStorage("allowUnofficialTitles")
+    @AppStorage(App设置键.allowUnofficialTitles)
     private var allowUnofficialTitles = false
 
     @State private var selectedStatus: 资料库状态?
+    /// `selectedStatus` / `selectedTagIDs` / `仅显示未下载完` 对应的作品类型；外部切换 `selectedType` 时
+    /// 首帧先按新类型读取已存状态，避免延后到 `.onChange` 才重置筛选导致闪现“无作品”。
+    @State private var 状态所属类型: 作品类型
     /// 选中的VNDB标签：作品带有任一选中的标签就显示。只用于视觉小说。
     @State private var selectedTagIDs: Set<Int> = []
-    /// VNDB账户里的标签（来自 PaperVN Sync），以及当前类型、状态下带有各个标签的作品数。
+    /// 赛博仓鼠模式：只显示还没下载完的动画。
+    @State private var 仅显示未下载完 = false
+    /// 多选：排序菜单里的“选择”、按住菜单里的“选择”或两指滑动进入。选中的是列表行的 ID（视觉小说为VNDB ID）。
+    @State private var 编辑模式: EditMode = .inactive
+    @State private var 已选择: Set<String> = []
+    @State private var 批量编辑作品: 资料库批量编辑目标?
+    @State private var 显示批量删除确认 = false
+    private var 仓鼠模式 = 赛博仓鼠模式状态(.anime)
+    /// VNDB账户里的标签（来自 PaperVN Sync）。
     @State private var vndb标签: [用户列表标签信息] = []
-    @State private var 标签作品数: [Int: Int] = [:]
-    /// 资料库一次只显示一种作品类型。
-    @AppStorage("libraryWorkType") private var selectedType: 作品类型 = .visualNovel
+    /// 资料库一次只显示一种作品类型。iPad 的 Sidebar 按类型列出资料库，每个页面的类型固定，不读写这个设置。
+    @AppStorage(App设置键.libraryWorkType) private var 存储类型: 作品类型 = .visualNovel
+    private var selectedType: 作品类型 {
+        get { sidebarType ?? 存储类型 }
+        nonmutating set { if sidebarType == nil { 存储类型 = newValue } }
+    }
     @ObservedObject private var senkou = PaperVNSenkou中心.shared
     /// 选择动画、漫画、轻小说但没有 PaperVN Senkou 时弹出订阅页面，记下想切换到的类型。
     @State private var Senkou订阅类型: 作品类型?
@@ -220,29 +201,56 @@ struct 资料库: View {
         Binding {
             selectedType
         } set: { type in
-            if type != .visualNovel, senkou.已确认, !senkou.已解锁 {
+            if sidebarType != nil, let 切换类型 {
+                // iPad 收起 Sidebar 时换类型就是切换到 Sidebar 里那个类型的资料库（Senkou 拦截也在那里）
+                切换类型(type)
+            } else if type != .visualNovel, senkou.已确认, !senkou.已解锁 {
                 Senkou订阅类型 = type
             } else {
                 selectedType = type
+                状态所属类型 = type
+                selectedStatus = Self.已存状态(for: type)
+                selectedTagIDs = []
+                仅显示未下载完 = false
+                编辑模式 = .inactive
             }
         }
     }
     @State private var selectedSort = 资料库排序选择()
     @State private var statusPickerHeight: CGFloat = 44
-    private let sidebarFilter: 用户列表筛选?
+    /// iPad Sidebar 里按类型列出的资料库：类型固定，顶部分段控件左边不显示类型按钮。
+    private let sidebarType: 作品类型?
+    /// iPad：用顶部类型按钮切换到 Sidebar 里另一个类型的资料库。
+    private let 切换类型: ((作品类型) -> Void)?
+    /// iPad：Sidebar 收起时 Tab 栏里只有“资料库”，这时在分段控件左边显示类型按钮。
+    @State private var sidebar已隐藏 = false
 
-    init(sidebarFilter: 用户列表筛选? = nil) {
-        self.sidebarFilter = sidebarFilter
-        if let sidebarFilter {
-            _selectedStatus = State(initialValue: 资料库状态(sidebarFilter))
-        } else {
-            let type = UserDefaults.standard.string(forKey: "libraryWorkType")
-                .flatMap(作品类型.init(rawValue:)) ?? .visualNovel
-            _selectedStatus = State(initialValue: Self.已存状态(for: type))
-        }
+    init(sidebarType: 作品类型? = nil, 切换类型: ((作品类型) -> Void)? = nil) {
+        self.sidebarType = sidebarType
+        self.切换类型 = 切换类型
+        let type = sidebarType ?? UserDefaults.standard.string(forKey: App设置键.libraryWorkType)
+            .flatMap(作品类型.init(rawValue:)) ?? .visualNovel
+        _状态所属类型 = State(initialValue: type)
+        _selectedStatus = State(initialValue: Self.已存状态(for: type))
+        _同步中平台 = State(initialValue: PaperVNSync中心.同步中平台(PaperVNSync中心.shared.任务))
+        _云端同步中 = State(initialValue: PaperAccount账户.shared.正在同步资料库)
+        _bangumi导入中 = State(initialValue: PaperVNSync中心.shared.正在导入Bangumi视觉小说)
+        _动画漫画同步中 = State(initialValue: PaperVNSync中心.shared.正在同步动画漫画)
     }
 
-    /// 每种作品类型各自记住上次选择的状态，退出App或切换类型后回来仍保持。侧边栏里固定状态的资料库不记。
+    private var 有效状态: 资料库状态? {
+        状态所属类型 == selectedType ? selectedStatus : Self.已存状态(for: selectedType)
+    }
+
+    private var 有效标签IDs: Set<Int> {
+        状态所属类型 == selectedType ? selectedTagIDs : []
+    }
+
+    private var 有效仅显示未下载完: Bool {
+        状态所属类型 == selectedType ? 仅显示未下载完 : false
+    }
+
+    /// 每种作品类型各自记住上次选择的状态，退出App或切换类型后回来仍保持。
     private static func 已存状态键(_ type: 作品类型) -> String {
         "libraryStatus.\(type.rawValue)"
     }
@@ -251,13 +259,10 @@ struct 资料库: View {
         UserDefaults.standard.string(forKey: 已存状态键(type))
             .flatMap(资料库状态.init(rawValue:))
     }
-    /// 按类型、状态筛选并排序后的作品（从本地资料库计算）。
-    @State private var listItems: [用户列表项目] = []
-    /// 视觉小说以外的作品。
-    @State private var otherEntries: [本地资料库条目] = []
-    /// 计划分类里未发行/播出的作品，排在 `listItems`、`otherEntries` 的最后，单独放在底部的分组里。
-    @State private var 未发行IDs: Set<String> = []
-    @AppStorage("librarySeparatesUnreleased") private var separatesUnreleased = false
+    /// 按类型、状态筛选并排序后的列表快照缓存（从本地资料库同步计算）。
+    @State private var 列表缓存 = 资料库列表缓存()
+    @AppStorage(App设置键.librarySeparatesUnreleased) private var separatesUnreleased = false
+    @AppStorage(特别篇合并显示.启用键) private var mergesSpecials = false
     @State private var editorTarget: 资料库编辑目标?
     @State private var deleteRequest: 资料库删除请求?
     @State private var otherDeleteRequest: 本地资料库条目?
@@ -284,15 +289,33 @@ struct 资料库: View {
                         systemImage: "arrow.triangle.2.circlepath",
                         description: Text("启用PaperVN Sync以使用资料库。")
                     )
-                } else if library.所有者 == nil && !auth.isRestoringSession {
+                } else if !应有所有者 && !正在恢复会话 {
                     平台内容不可用视图(
                         "需要登录",
                         systemImage: "person.crop.circle",
                         description: Text("登录Paper账户或任意平台账户以使用资料库。")
                     )
                 } else {
-                    平台滚动页面 {
-                        if isShowingListPlaceholders {
+                    let 快照 = 当前列表快照
+                    let hasWorks = 快照.有作品
+                    let showingPlaceholders = 是否显示占位(有作品: hasWorks)
+                    let filteredVNs = 过滤视觉小说(快照.listItems)
+                    let filteredOthers = 过滤其他作品(快照.otherEntries, 特别篇分组: 快照.特别篇分组)
+                    let 未发行 = 快照.未发行IDs
+                    let releasedVNs = 未发行.isEmpty
+                        ? filteredVNs
+                        : filteredVNs.filter { !未发行.contains($0.id) }
+                    let unreleasedVNs = 未发行.isEmpty
+                        ? []
+                        : filteredVNs.filter { 未发行.contains($0.id) }
+                    let releasedOthers = 未发行.isEmpty
+                        ? filteredOthers
+                        : filteredOthers.filter { !未发行.contains($0.id) }
+                    let unreleasedOthers = 未发行.isEmpty
+                        ? []
+                        : filteredOthers.filter { 未发行.contains($0.id) }
+                    平台可选择滚动页面(selection: $已选择) {
+                        if showingPlaceholders {
                             Section {
                                 ForEach(0..<5, id: \.self) { index in
                                     资料库列表占位行(index: index)
@@ -312,35 +335,36 @@ struct 资料库: View {
                             }
                         } else {
                             Section {
-                                ForEach(已发行视觉小说) { item in 视觉小说行(item) }
+                                ForEach(releasedVNs) { item in 视觉小说行(item) }
                             }
 
                             // 动画、漫画与轻小说（目前来自MyAnimeList）
                             Section {
-                                ForEach(已发行其他作品) { entry in 其他作品行(entry) }
+                                ForEach(releasedOthers) { entry in 其他作品行(entry) }
                             }
 
                             // 计划分类里未发行/播出的作品单独放在底部，不加标题
-                            if !未发行视觉小说.isEmpty {
+                            if !unreleasedVNs.isEmpty {
                                 Section {
-                                    ForEach(未发行视觉小说) { item in 视觉小说行(item) }
+                                    ForEach(unreleasedVNs) { item in 视觉小说行(item) }
                                 }
                             }
-                            if !未发行其他作品.isEmpty {
+                            if !unreleasedOthers.isEmpty {
                                 Section {
-                                    ForEach(未发行其他作品) { entry in 其他作品行(entry) }
+                                    ForEach(unreleasedOthers) { entry in 其他作品行(entry) }
                                 }
                             }
                         }
                     }
                     .平台分组列表样式()
+                    .environment(\.editMode, $编辑模式)
                     // 有同步状态提示时，它和下面列表的间距与它上方的间距（分段控件下方的留白）一致。
                     // 分组间距取相邻两个分组中较大的值，只设在提示所在的分组上不起作用，所以设在整个列表上；
                     // 视觉小说和动画等的分组同一时间只有一个有内容，不影响列表本身。
                     // 固定预留Picker的位置，不让它参与大标题的安全区计算。
-                    .contentMargins(.top, sidebarFilter == nil ? statusPickerHeight : nil, for: .scrollContent)
+                    .contentMargins(.top, statusPickerHeight, for: .scrollContent)
                     // 顶部和下拉期间不绘制边缘效果；由SwiftUI决定，否则它会在更新时把UIKit里设的隐藏改回去。
-                    .modifier(资料库顶部边缘隐藏(enabled: sidebarFilter == nil))
+                    .modifier(资料库顶部边缘隐藏(enabled: true))
                     .记住滚动位置(key: listPositionKey)
                     .background {
                         // 按住位置只写进 滚动条状态，页面本身不读它，拖动滚动条时不会重绘整个资料库
@@ -360,55 +384,69 @@ struct 资料库: View {
                             .padding(.vertical, 24)
                         }
                     }
-                    .onChange(of: listItems, initial: true) { _, _ in 刷新索引段() }
+                    .onChange(of: 当前列表快照键, initial: true) { _, _ in 刷新索引段() }
                     .onChange(of: searchText) { _, _ in 刷新索引段() }
-                    .onChange(of: selectedSort) { _, _ in 刷新索引段() }
-                    .onChange(of: library.修订号) { _, _ in 刷新列表() }
                     .onChange(of: selectedStatus) { _, status in
-                        if sidebarFilter == nil {
-                            UserDefaults.standard.set(
-                                status?.rawValue ?? "all",
-                                forKey: Self.已存状态键(selectedType)
-                            )
-                        }
-                        刷新列表()
+                        UserDefaults.standard.set(
+                            status?.rawValue ?? "all",
+                            forKey: Self.已存状态键(selectedType)
+                        )
                     }
-                    .onChange(of: selectedTagIDs) { _, _ in 刷新列表() }
+                    // 列表变了，选中的只留还显示着的
+                    // 只在多选时比较：平时每次更新都要把整个资料库的 ID 建成集合，作品多时会卡
+                    .onChange(of: 正在选择 ? 可选择的ID : []) { _, ids in
+                        // 只在真的有变化时写回，避免反复触发更新
+                        if !已选择.isSubset(of: ids) { 已选择.formIntersection(ids) }
+                    }
+                    .onChange(of: 编辑模式.isEditing) { _, editing in
+                        if !editing { 已选择 = [] }
+                    }
                     .onChange(of: separatesUnreleased) { _, _ in
-                        刷新列表()
                         // 刚打开时，没有日期的作品还没读过状态
                         library.安排检查未发行()
                     }
                     .onChange(of: selectedType) { _, type in
-                        selectedStatus = sidebarFilter.flatMap(资料库状态.init)
-                            ?? Self.已存状态(for: type)
-                        selectedTagIDs = []
-                        刷新列表()
+                        状态所属类型 = type
+                        let savedStatus = Self.已存状态(for: type)
+                        if selectedStatus != savedStatus { selectedStatus = savedStatus }
+                        if !selectedTagIDs.isEmpty { selectedTagIDs = [] }
+                        if 仅显示未下载完 { 仅显示未下载完 = false }
+                        if 编辑模式 != .inactive { 编辑模式 = .inactive }
                     }
-                    .onChange(of: selectedSort) { _, _ in 刷新列表() }
-                    // 标题语言设置会改变按标题排序的结果
-                    .onChange(of: preferredTitleLang) { _, _ in 刷新列表() }
-                    .onChange(of: fallbackTitleLang) { _, _ in 刷新列表() }
-                    .onChange(of: allowUnofficialTitles) { _, _ in 刷新列表() }
-                    .onAppear { 刷新列表() }
-                    .onReceive(sync.$VNDB标签.removeDuplicates()) { labels in
+                    // 这几个 publisher 每次计算 body 都是新的，SwiftUI 会重新订阅，订阅时又会立刻收到当前值。
+                    // 所以只在值真的变了时才写回：否则每次刷新都会引起下一次刷新。
+                    .onReceive(sync.$VNDB标签) { labels in
+                        guard labels != vndb标签 else { return }
                         vndb标签 = labels
-                        刷新列表()
                     }
                     .onReceive(
-                        sync.$任务
-                            .map { tasks -> Bool in
-                                if case .进行中 = tasks[.vndb]?.状态 { return true }
-                                return false
-                            }
-                            .removeDuplicates()
-                    ) { vndb导入中 = $0 }
+                        sync.$任务.map(PaperVNSync中心.同步中平台)
+                    ) { value in
+                        if 同步中平台 != value { 同步中平台 = value }
+                    }
+                    .onReceive(sync.$正在导入Bangumi视觉小说) { value in
+                        if bangumi导入中 != value { bangumi导入中 = value }
+                    }
+                    .onReceive(sync.$正在同步动画漫画) { value in
+                        if 动画漫画同步中 != value { 动画漫画同步中 = value }
+                    }
+                    .onReceive(PaperAccount账户.shared.$正在同步资料库) { value in
+                        if 云端同步中 != value { 云端同步中 = value }
+                    }
                     .onReceive(
                         sync.$待处理
                             .combineLatest(sync.$任务, sync.$未匹配作品, sync.$已忽略缺失)
-                            .map { 同步状态提示.当前(待处理: $0, 任务: $1, 未匹配作品: $2, 已忽略缺失: $3) }
-                            .removeDuplicates()
+                            .combineLatest(sync.$PotatoVN缺失, sync.$PotatoVN可添加.map(\.count))
+                            .map { values, potatoMissing, addable in
+                                var unmatched = values.2
+                                if !potatoMissing.isEmpty { unmatched[.potatoVN] = potatoMissing }
+                                return 同步状态提示.当前(
+                                    待处理: values.0, 任务: values.1, 未匹配作品: unmatched,
+                                    已忽略缺失: values.3, 可添加数: addable
+                                )
+                            }
                     ) { value in
+                        guard 同步提示 != value else { return }
                         withAnimation(.smooth(duration: 0.3)) { 同步提示 = value }
                     }
                     .searchable(
@@ -419,19 +457,31 @@ struct 资料库: View {
                         )
                     )
                     .overlay {
-                        if !有作品 && !isShowingListPlaceholders && 正在按标签筛选 {
+                        if !hasWorks && !showingPlaceholders && library.载入失败 {
+                            平台内容不可用视图 {
+                                Label("无法载入", systemImage: "exclamationmark.triangle")
+                            } description: {
+                                Text("无法读取加密的本地资料库。请确认系统钥匙串可用后重试，原文件已保留。")
+                            } actions: {
+                                Button("重试") {
+                                    library.切换所有者(library.所有者)
+                                }
+                            }
+                        } else if !hasWorks && !showingPlaceholders && 正在按下载筛选 {
+                            平台内容不可用视图("无未下载的动画", systemImage: "internaldrive")
+                        } else if !hasWorks && !showingPlaceholders && 正在按标签筛选 {
                             平台内容不可用视图(
                                 "无作品",
                                 systemImage: "tag",
                                 description: Text("为视觉小说添加一个标签。")
                             )
-                        } else if !有作品 && !isShowingListPlaceholders {
+                        } else if !hasWorks && !showingPlaceholders {
                             平台内容不可用视图(
                                 "无作品",
                                 systemImage: "tray",
                                 description: Text("添加作品到资料库。")
                             )
-                        } else if 有作品 && searchedListItems.isEmpty && searchedOtherEntries.isEmpty {
+                        } else if hasWorks && filteredVNs.isEmpty && filteredOthers.isEmpty {
                             平台内容不可用视图.search(text: searchText)
                         }
                     }
@@ -439,10 +489,14 @@ struct 资料库: View {
                         await loadList(forceRefresh: true)
                     }
                     .task(id: automaticListLoadID) {
-                        guard 已自动载入 != automaticListLoadID else { return }
-                        已自动载入 = automaticListLoadID
+                        let targetID = automaticListLoadID
+                        guard 已自动载入 != targetID else { return }
+                        guard !正在恢复会话, library.所有者 != nil else { return }
                         resetRevealedRatings()
-                        await loadList()
+                        let completed = await loadList()
+                        if completed, !Task.isCancelled {
+                            已自动载入 = targetID
+                        }
                     }
                     .navigationDestination(for: 作品详情目标.self) { target in
                         作品详情(目标: target)
@@ -465,9 +519,7 @@ struct 资料库: View {
                 }
             }
             .overlay(alignment: .top) {
-                if sidebarFilter == nil,
-                   paperVNSyncEnabled,
-                   library.所有者 != nil || auth.isRestoringSession {
+                if 显示分段控件 {
                     statusPicker
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                             if height > 0, statusPickerHeight != height {
@@ -477,49 +529,33 @@ struct 资料库: View {
 
                 }
             }
-            .navigationTitle(navigationBarTitle)
+            .navigationTitle(正在选择 ? String(localized: "已选择\(已选择.count)部作品") : navigationBarTitle)
             .平台柔和滚动边缘(for: .top)
+            // 多选时底部换成“编辑”“删除”，Tab 栏暂时隐藏。
+            // 只在多选时才放这个设置：平时一直设为 .visible 或 .automatic，切到资料库时会无限重绘
+            .background {
+                if 正在选择 {
+                    Color.clear.toolbarVisibility(.hidden, for: .tabBar)
+                }
+            }
             .toolbar {
-                if sidebarFilter == nil {
-                    ToolbarItem(placement: .平台前导操作) {
-                        if hasVerticalToolbar {
-                            反馈与参与菜单()
-                        } else {
-                            accountToolbarButton
-                        }
-                    }
-
-                    if #available(iOS 26.0, *) {
-                        ToolbarSpacer(.fixed, placement: .平台前导操作)
-                    }
-
-                    ToolbarItem(placement: .平台前导操作) {
-                        if hasVerticalToolbar {
-                            accountToolbarButton
-                        } else {
-                            反馈与参与菜单()
-                        }
-                    }
+                if 正在选择 {
+                    selectionToolbar
+                } else {
+                    normalToolbar
                 }
-
-                if sidebarFilter == nil {
-                    ToolbarItem(placement: .平台主操作) {
-                        syncTaskButton
-                    }
-                    .平台可见优先级(.高)
-
-                    // 同步任务与排序是两个独立的按钮
-                    if #available(iOS 26.0, *) {
-                        ToolbarSpacer(.fixed, placement: .平台主操作)
-                    }
-                }
-
-                ToolbarItem(placement: .平台主操作) {
-                    sortMenu
-                }
-                .平台可见优先级(.高)
             }
             .读取纵向工具栏状态(isVertical: $hasVerticalToolbar)
+            .sheet(item: $批量编辑作品) { target in
+                资料库批量编辑页面(entries: target.entries, 类型: target.类型, vndbToken: auth.token) {
+                    withAnimation { 编辑模式 = .inactive }
+                }
+                .平台近全屏弹窗(dragIndicator: .visible)
+                .弹窗缩放转场(
+                    sourceID: "LibraryBatchEditSheet",
+                    in: namespace
+                )
+            }
             // 需要确认时处理页面由资料库弹出，才能从右上角的按钮缩放展开
             .modifier(同步待处理弹出(缩放来源: ("LibrarySyncTaskSheet", namespace)))
             // 用弹出页面打开：推入页面再返回时资料库会重新出现，不应该因此重新载入。
@@ -531,10 +567,10 @@ struct 资料库: View {
                 // 在同步任务里点“检查更改”时，处理页面要从这个弹出页面上弹出
                 .modifier(同步待处理弹出())
                 .平台近全屏弹窗(dragIndicator: .visible)
-                .navigationTransition(.zoom(
+                .弹窗缩放转场(
                     sourceID: "LibrarySyncTaskSheet",
                     in: namespace
-                ))
+                )
             }
             .sheet(isPresented: $showAccountSheet) {
                 用户页面(
@@ -542,10 +578,10 @@ struct 资料库: View {
                     isPresented: $showAccountSheet
                 )
                 .平台近全屏弹窗(dragIndicator: .hidden)
-                .navigationTransition(.zoom(
+                .弹窗缩放转场(
                     sourceID: "LibraryAccountSheet",
                     in: namespace
-                ))
+                )
             }
             .sheet(item: $editorTarget) { target in
                 let displayedTitle = displayTitle(for: target.item)
@@ -562,18 +598,18 @@ struct 资料库: View {
                     await loadList(forceRefresh: true)
                 }
                 .平台近全屏弹窗(dragIndicator: .visible)
-                .navigationTransition(.zoom(
+                .弹窗缩放转场(
                     sourceID: editorTransitionID(for: target.item),
                     in: namespace
-                ))
+                )
             }
             .sheet(item: $otherEditorTarget) { entry in
                 作品资料库编辑页面(entry: entry, title: displayTitle(for: entry))
                     .平台近全屏弹窗(dragIndicator: .visible)
-                    .navigationTransition(.zoom(
+                    .弹窗缩放转场(
                         sourceID: otherEditorTransitionID(for: entry),
                         in: namespace
-                    ))
+                    )
             }
             .无法编辑资料库提示($需要登录的平台)
             .Senkou订阅弹出(
@@ -612,7 +648,7 @@ struct 资料库: View {
                         do {
                             try await sync.删除(entry)
                         } catch {
-                            apiService.errorMessage = error.localizedDescription
+                            apiErrorMessage = error.localizedDescription
                         }
                     }
                 }
@@ -641,12 +677,15 @@ struct 资料库: View {
             } message: { request in
                 Text(verbatim: deleteConfirmationText(for: request.item))
             }
-            .alert("无法获取", isPresented: .constant(apiService.errorMessage != nil)) {
+            .alert("无法获取", isPresented: Binding(
+                get: { apiErrorMessage != nil },
+                set: { if !$0 { apiErrorMessage = nil } }
+            )) {
                 Button("好") {
-                    apiService.errorMessage = nil
+                    apiErrorMessage = nil
                 }
             } message: {
-                Text(verbatim: apiService.errorMessage ?? String(localized: "未知错误。"))
+                Text(verbatim: apiErrorMessage ?? String(localized: "未知错误。"))
             }
             .overlay(alignment: .bottom) {
                 模糊解除提示(
@@ -654,14 +693,17 @@ struct 资料库: View {
                 )
                 .padding(.bottom, 18)
             }
-            .onChange(of: sidebarFilter, initial: true) { _, newFilter in
-                if let newFilter {
-                    selectedStatus = 资料库状态(newFilter)
-                }
-            }
             .onDisappear {
                 blurRevealConfirmation.cancel()
                 resetRevealedRatings()
+            }
+            .background {
+                if sidebarType != nil {
+                    Sidebar隐藏检测 { hidden in
+                        if sidebar已隐藏 != hidden { sidebar已隐藏 = hidden }
+                    }
+                    .allowsHitTesting(false)
+                }
             }
         }
     }
@@ -707,14 +749,35 @@ struct 资料库: View {
         .accessibilityLabel("同步任务")
     }
 
+    private var 正在恢复会话: Bool {
+        auth.isRestoringSession || (bangumiAccount.isRestoringSession && !bangumiAccount.isLoggedIn)
+    }
+
+    /// 已从本地凭据读出任意账户登录信息时，即使 App 层的 `.onChange` 还没跑完 `更新资料库所有者`，也不应闪出“需要登录”。
+    private var 应有所有者: Bool {
+        library.所有者 != nil
+            || PaperAccount账户.shared.isLoggedIn
+            || (auth.isLoggedIn && !auth.userID.isEmpty)
+            || myAnimeListAccount.isLoggedIn
+            || bangumiAccount.isLoggedIn
+            || !sync.已登录平台.isEmpty
+    }
+
+    private var 显示分段控件: Bool {
+        paperVNSyncEnabled && (应有所有者 || 正在恢复会话)
+    }
+
     /// 原生分段控件：放得下时占满整行，放不下时按文字的实际宽度排开并可以左右滑动，不用缩短状态名称。
     /// 最左边的圆形按钮选择作品类型。
     private var statusPicker: some View {
         可滚动分段控件(
             titles: statusOptions.map(statusTitle),
             selectedIndex: Binding(
-                get: { statusOptions.firstIndex(of: selectedStatus) ?? 0 },
-                set: { selectedStatus = statusOptions[$0] }
+                get: { statusOptions.firstIndex(of: 有效状态) ?? 0 },
+                set: {
+                    状态所属类型 = selectedType
+                    selectedStatus = statusOptions[$0]
+                }
             ),
             前导菜单: typeMenu
         )
@@ -723,9 +786,9 @@ struct 资料库: View {
     }
 
     /// 选择动画、漫画、轻小说时没有 PaperVN Senkou 会弹出订阅页面，选择不变。
-    /// 隐藏延迟免费功能时只能看视觉小说，不显示类型按钮。
+    /// 隐藏延迟免费功能时只能看视觉小说，不显示类型按钮；iPad 在 Sidebar 里选类型，也不显示。
     private var typeMenu: 分段栏前导菜单? {
-        guard !senkou.隐藏延迟免费功能 else { return nil }
+        guard !senkou.隐藏延迟免费功能, sidebarType == nil || sidebar已隐藏 else { return nil }
         let types = 作品类型.allCases
         let selection = 类型选择
         return 分段栏前导菜单(
@@ -736,7 +799,7 @@ struct 资料库: View {
     }
 
     private var listPositionKey: String {
-        "\(selectedType.rawValue)|\(selectedStatus?.rawValue ?? "all")"
+        "\(selectedType.rawValue)|\(有效状态?.rawValue ?? "all")"
     }
 
     private var statusOptions: [资料库状态?] {
@@ -747,9 +810,19 @@ struct 资料库: View {
         option?.localizedTitle(for: selectedType) ?? String(localized: "全部")
     }
 
+    /// 右上角的“更多”菜单：选择、排序和筛选。
     private var sortMenu: some View {
         Menu {
-            Picker("排序依据", selection: selectedSortBinding) {
+            Section {
+                Button {
+                    withAnimation { 编辑模式 = .active }
+                } label: {
+                    Label("选择", systemImage: "checkmark.circle")
+                }
+                .disabled(!有作品)
+            }
+
+            Picker("排序方式", selection: selectedSortBinding) {
                 ForEach(用户列表排序.allCases) { sort in
                     Label {
                         Text(verbatim: sort.localizedTitle)
@@ -785,25 +858,38 @@ struct 资料库: View {
                     }
                 }
             }
+
+            if selectedType == .anime, 仓鼠模式.已启用 {
+                Section {
+                    Toggle(isOn: $仅显示未下载完) {
+                        Label("未下载", systemImage: "internaldrive")
+                    }
+                }
+            }
         } label: {
-            // 按标签筛选时换成实心图标
-            Image(systemName: 正在按标签筛选 ? "arrow.up.arrow.down.circle.fill" : "arrow.up.arrow.down")
+            // 按标签或下载筛选时换成实心图标
+            Image(systemName: 正在按标签筛选 || 正在按下载筛选 ? "ellipsis.circle.fill" : "ellipsis")
                 .font(.body.weight(.semibold))
                 .frame(width: 28, height: 28)
                 .contentShape(Circle())
         }
-        .accessibilityLabel("排序")
+        .accessibilityLabel("更多")
         .accessibilityValue(
             ListFormatter.localizedString(
                 byJoining: [selectedSort.sort.localizedTitle, sortDirectionTitle] + 可选标签
                     .filter { selectedTagIDs.contains($0.id) }
                     .map(\.显示名称)
+                    + (正在按下载筛选 ? [String(localized: "未下载")] : [])
             )
         )
     }
 
+    private var 正在按下载筛选: Bool {
+        selectedType == .anime && 仓鼠模式.已启用 && 有效仅显示未下载完
+    }
+
     private var 正在按标签筛选: Bool {
-        selectedType == .visualNovel && !selectedTagIDs.isEmpty
+        selectedType == .visualNovel && !有效标签IDs.isEmpty
     }
 
     /// VNDB账户里的标签；还没读到时用作品上已有的标签。
@@ -828,11 +914,177 @@ struct 资料库: View {
     }
 
     private var selectedStatusTitle: String {
-        selectedStatus?.localizedTitle(for: selectedType) ?? String(localized: "全部")
+        有效状态?.localizedTitle(for: selectedType) ?? String(localized: "全部")
     }
 
+    /// 平时的工具栏：账户、反馈、同步任务与“更多”菜单。
+    @ToolbarContentBuilder
+    private var normalToolbar: some ToolbarContent {
+        if sidebarType == nil {
+            ToolbarItem(placement: .平台前导操作) {
+                if hasVerticalToolbar {
+                    反馈与参与菜单()
+                } else {
+                    accountToolbarButton
+                }
+            }
+
+            if #available(iOS 26.0, *) {
+                ToolbarSpacer(.fixed, placement: .平台前导操作)
+            }
+
+            ToolbarItem(placement: .平台前导操作) {
+                if hasVerticalToolbar {
+                    accountToolbarButton
+                } else {
+                    反馈与参与菜单()
+                }
+            }
+        }
+
+        // iPad 在 Sidebar 里选类型，账户在 Sidebar 底部，前导位置只放反馈
+        if sidebarType != nil {
+            ToolbarItem(placement: .平台前导操作) {
+                反馈与参与菜单()
+            }
+        }
+
+        ToolbarItem(placement: .平台主操作) {
+            syncTaskButton
+        }
+        .平台可见优先级(.高)
+
+        // 同步任务与排序是两个独立的按钮
+        if #available(iOS 26.0, *) {
+            ToolbarSpacer(.fixed, placement: .平台主操作)
+        }
+
+        ToolbarItem(placement: .平台主操作) {
+            sortMenu
+        }
+        .平台可见优先级(.高)
+    }
+
+    /// 多选时的工具栏：全选、完成，底部是编辑和删除。
+    @ToolbarContentBuilder
+    private var selectionToolbar: some ToolbarContent {
+        ToolbarItem(placement: .平台前导操作) {
+            Button {
+                已选择 = 已全选 ? [] : 可选择的ID
+            } label: {
+                if 已全选 { Text("取消全选") } else { Text("全选") }
+            }
+            .disabled(可选择的ID.isEmpty)
+        }
+        ToolbarItem(placement: .平台主操作) {
+            Button {
+                withAnimation { 编辑模式 = .inactive }
+            } label: {
+                Label("完成", systemImage: "checkmark")
+            }
+            .液态玻璃醒目按钮(in: Circle())
+        }
+        ToolbarItemGroup(placement: .bottomBar) {
+            // 批量编辑页从这个按钮缩放展开
+            Button {
+                开始批量编辑()
+            } label: {
+                Label("编辑", systemImage: "square.and.pencil")
+            }
+            .matchedTransitionSource(
+                id: "LibraryBatchEditSheet",
+                in: namespace
+            )
+            .disabled(已选择.isEmpty)
+            Spacer()
+            // 确认挂在按钮上，提示直接从按钮展开；样式与文案照“照片”删除照片
+            Button {
+                if 可以批量编辑() { 显示批量删除确认 = true }
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+            .disabled(已选择.isEmpty)
+            .confirmationDialog(
+                批量删除按钮标题,
+                isPresented: $显示批量删除确认,
+                titleVisibility: .hidden
+            ) {
+                Button(role: .destructive) {
+                    Task { await 批量删除() }
+                } label: {
+                    批量删除按钮标题
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                if 已选择.count == 1 {
+                    Text("此作品将从资料库和已登录的平台中删除。你可以在“最近更改”中撤销。")
+                } else {
+                    Text("这些作品将从资料库和已登录的平台中删除。你可以在“最近更改”中撤销。")
+                }
+            }
+        }
+    }
+
+    /// “删除作品”“删除3部作品”，照“照片”的“删除2张照片”。
+    private var 批量删除按钮标题: Text {
+        已选择.count == 1 ? Text("删除作品") : Text("删除\(已选择.count)部作品")
+    }
+
+    private var 正在选择: Bool { 编辑模式.isEditing }
+
+    /// 当前列表里显示着的作品（已经按状态、筛选和搜索过滤）。
+    private var 可选择的ID: Set<String> {
+        Set(searchedListItems.map(\.id) + searchedOtherEntries.map(\.id))
+    }
+
+    private var 已全选: Bool {
+        !可选择的ID.isEmpty && 可选择的ID.isSubset(of: 已选择)
+    }
+
+    /// 选中的作品在资料库中的条目。视觉小说的行 ID 是VNDB ID，换成资料库的 ID。
+    private var 选中的条目: [本地资料库条目] {
+        let keys = Set(已选择.map { selectedType == .visualNovel ? 本地资料库条目.视觉小说ID($0) : $0 })
+        return library.条目.filter { keys.contains($0.id) }
+    }
+
+    /// 从按住菜单进入多选，这一行默认选中。
+    private func 开始选择(_ id: String) {
+        withAnimation { 编辑模式 = .active }
+        // 列表进入编辑模式时会清空选择，等它切换完再选中
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(50))
+            已选择 = [id]
+        }
+    }
+
+    /// 已登录的平台都无法同步这类作品时不能编辑，显示提示。
+    private func 可以批量编辑() -> Bool {
+        需要登录的平台 = sync.需要登录才能编辑(selectedType)
+        return 需要登录的平台 == nil
+    }
+
+    private func 开始批量编辑() {
+        guard 可以批量编辑() else { return }
+        let entries = 选中的条目
+        guard !entries.isEmpty else { return }
+        批量编辑作品 = 资料库批量编辑目标(entries: entries, 类型: selectedType)
+    }
+
+    /// 和回退一样逐部删除：视觉小说从VNDB删除，其他作品由 PaperVN Sync 从已登录的平台删除。整批记为一条最近更改。
+    @MainActor
+    private func 批量删除() async {
+        let targets = Dictionary(选中的条目.map { ($0.id, Optional<本地资料库条目>.none) }, uniquingKeysWith: { first, _ in first })
+        guard !targets.isEmpty else { return }
+        withAnimation { 编辑模式 = .inactive }
+        let result = await 资料库更改记录.shared.应用(targets, 原因: .手动编辑, vndbToken: auth.token)
+        if !result.失败.isEmpty {
+            apiErrorMessage = result.失败.map { "\($0.标题)：\($0.原因)" }.joined(separator: "\n")
+        }
+    }
+
+    /// iPad Sidebar 里按类型列出时，标题与 Sidebar 里的类型名称一致。
     private var navigationBarTitle: String {
-        String(localized: "资料库")
+        sidebarType?.localizedTitle ?? String(localized: "资料库")
     }
 
     private var sortDirectionTitle: String {
@@ -848,11 +1100,16 @@ struct 资料库: View {
         )
     }
 
-    /// 同步顺序：先从 Paper Cloud 取回其他设备的更改，再写入并导入VNDB，再同步其他平台，
+    /// 同步顺序：先从 Paper Cloud 取回其他设备的更改，再写入并导入VNDB，再读取 PotatoVN、同步其他平台，
     /// 最后把这次同步的结果与最近更改一起上传到 Paper Cloud。
-    private func loadList(forceRefresh: Bool = false) async {
-        guard !auth.isRestoringSession, library.所有者 != nil else { return }
-        apiService.errorMessage = nil
+    @discardableResult
+    private func loadList(forceRefresh: Bool = false) async -> Bool {
+        guard !auth.isRestoringSession, library.所有者 != nil else { return false }
+        自动载入中计数 += 1
+        defer { 自动载入中计数 -= 1 }
+        apiErrorMessage = nil
+        await library.等待载入()
+        guard !library.载入失败 else { return false }
         await PaperAccount账户.shared.同步资料库()
         // Bangumi 的视觉小说先加进资料库，登录了VNDB时紧接着写入VNDB
         await sync.导入Bangumi视觉小说()
@@ -865,14 +1122,17 @@ struct 资料库: View {
             // 已有作品时，失败只在同步任务按钮上提示
             if case let .失败(message) = sync.任务[.vndb]?.状态,
                library.条目.isEmpty {
-                apiService.errorMessage = message
+                apiErrorMessage = message
             }
         }
+        // PotatoVN 只读取：游玩时长传入游玩路径，资料库中没有的作品等用户选择
+        await sync.同步PotatoVN()
         await sync.同步动画漫画()
         await PaperAccount账户.shared.同步资料库()
         let items = library.条目.compactMap(\.vndb)
         apiService.prefetchRecentlyChanged(items)
         apiService.prefetchVisualNovelGraph(vnIDs: items.map(\.id))
+        return !Task.isCancelled && !library.载入失败
     }
 
     private var automaticListLoadID: 资料库自动加载标识 {
@@ -882,30 +1142,72 @@ struct 资料库: View {
             userID: auth.userID,
             isLoggedIn: auth.isLoggedIn,
             isRestoringSession: auth.isRestoringSession,
-            owner: library.所有者
+            owner: library.所有者,
+            syncedPlatforms: sync.已登录平台,
+            bangumiRestoringWithoutProfile: bangumiAccount.isRestoringSession && !bangumiAccount.isLoggedIn,
+            loadFailed: library.载入失败
         )
     }
 
-    /// 从本地资料库按类型、状态（视觉小说还有标签）筛选并排序。视觉小说以外的类型目前还没有资料库行。
-    private func 刷新列表() {
+    private var 当前列表快照键: 资料库列表快照键 {
+        资料库列表快照键(
+            修订号: library.修订号,
+            类型: selectedType,
+            状态: 有效状态,
+            标签IDs: 有效标签IDs,
+            仅未下载完: 正在按下载筛选,
+            合并特别篇: mergesSpecials,
+            分开未发行: separatesUnreleased,
+            排序: selectedSort,
+            偏好语言: preferredTitleLang,
+            回退语言: fallbackTitleLang,
+            允许非官方标题: allowUnofficialTitles
+        )
+    }
+
+    private var 当前列表快照: 资料库列表快照 {
+        列表缓存.获取(键: 当前列表快照键) {
+            计算列表快照()
+        }
+    }
+
+    private var listItems: [用户列表项目] { 当前列表快照.listItems }
+    private var otherEntries: [本地资料库条目] { 当前列表快照.otherEntries }
+    private var 特别篇分组: [String: [本地资料库条目]] { 当前列表快照.特别篇分组 }
+    private var 标签作品数: [Int: Int] { 当前列表快照.标签作品数 }
+
+    /// 从本地资料库按类型、状态（视觉小说还有标签）筛选并排序。
+    private func 计算列表快照() -> 资料库列表快照 {
+        let statusFilter = 有效状态
+        let tagFilter = 有效标签IDs
         var entries = library.条目.filter { entry in
             entry.类型 == selectedType
-                && (selectedStatus == nil || entry.状态 == selectedStatus)
+                && (statusFilter == nil || entry.状态 == statusFilter)
         }
+        var tagCounts: [Int: Int] = [:]
         if selectedType == .visualNovel {
-            var counts: [Int: Int] = [:]
             for entry in entries {
-                for id in entry.vndb?.标签ID ?? [] { counts[id, default: 0] += 1 }
+                for id in entry.vndb?.标签ID ?? [] { tagCounts[id, default: 0] += 1 }
             }
-            标签作品数 = counts
+        }
+        // 特别篇与正篇合并显示：正篇也在资料库里的特别篇不单独列出（不论状态），收在正篇那一行
+        var groups: [String: [本地资料库条目]] = [:]
+        if mergesSpecials, selectedType == .anime {
+            groups = 特别篇合并显示.分组(library.条目)
+            let merged = Set(groups.values.flatMap { $0.map(\.id) })
+            entries = entries.filter { !merged.contains($0.id) }
+        }
+        if 正在按下载筛选 {
+            entries = entries.filter { entry in
+                资源持有记录.未下载完(entry)
+                    || (groups[entry.id] ?? []).contains(where: 资源持有记录.未下载完)
+            }
         }
         if 正在按标签筛选 {
             entries = entries.filter { entry in
-                entry.vndb.map { !$0.标签ID.isDisjoint(with: selectedTagIDs) } ?? false
+                entry.vndb.map { !$0.标签ID.isDisjoint(with: tagFilter) } ?? false
             }
         }
-        // 先算好再一次性赋值：同一次刷新里先后赋两个不同的值，会让页面每次都重新计算，
-        // 而重新计算又会让 onReceive 重新订阅、再次刷新，形成死循环。
         var 视觉小说 = 资料库排序.排序(
             entries.compactMap(\.vndb),
             by: selectedSort.sort,
@@ -918,7 +1220,7 @@ struct 资料库: View {
         ) { displayTitle(for: $0).text }
 
         var 未发行: Set<String> = []
-        if separatesUnreleased, selectedStatus == .planning {
+        if separatesUnreleased, statusFilter == .planning {
             let 未发行视觉小说 = 视觉小说.filter(资料库排序.未发行)
             let 未发行其他作品 = 其他作品.filter(资料库排序.未发行)
             未发行 = Set(未发行视觉小说.map(\.id) + 未发行其他作品.map(\.id))
@@ -926,25 +1228,13 @@ struct 资料库: View {
             视觉小说 = 视觉小说.filter { !未发行.contains($0.id) } + 未发行视觉小说
             其他作品 = 其他作品.filter { !未发行.contains($0.id) } + 未发行其他作品
         }
-        listItems = 视觉小说
-        otherEntries = 其他作品
-        未发行IDs = 未发行
-    }
-
-    private var 已发行视觉小说: [用户列表项目] {
-        searchedListItems.filter { !未发行IDs.contains($0.id) }
-    }
-
-    private var 未发行视觉小说: [用户列表项目] {
-        未发行IDs.isEmpty ? [] : searchedListItems.filter { 未发行IDs.contains($0.id) }
-    }
-
-    private var 已发行其他作品: [本地资料库条目] {
-        searchedOtherEntries.filter { !未发行IDs.contains($0.id) }
-    }
-
-    private var 未发行其他作品: [本地资料库条目] {
-        未发行IDs.isEmpty ? [] : searchedOtherEntries.filter { 未发行IDs.contains($0.id) }
+        return 资料库列表快照(
+            listItems: 视觉小说,
+            otherEntries: 其他作品,
+            特别篇分组: groups,
+            未发行IDs: 未发行,
+            标签作品数: tagCounts
+        )
     }
 
     private func 视觉小说行(_ item: 用户列表项目) -> some View {
@@ -1010,6 +1300,11 @@ struct 资料库: View {
             } label: {
                 Label("编辑", systemImage: "square.and.pencil")
             }
+            Button {
+                开始选择(item.id)
+            } label: {
+                Label("选择", systemImage: "checkmark.circle")
+            }
 
             if !parentalControls.policy.blocksUntrustedExternalLinks {
                 ShareLink(
@@ -1064,17 +1359,27 @@ struct 资料库: View {
         }
     }
 
-    private var searchedOtherEntries: [本地资料库条目] {
+    private func 过滤其他作品(
+        _ entries: [本地资料库条目],
+        特别篇分组 groups: [String: [本地资料库条目]]
+    ) -> [本地资料库条目] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return otherEntries }
-        return otherEntries.filter { entry in
+        guard !query.isEmpty else { return entries }
+        func matches(_ entry: 本地资料库条目) -> Bool {
             // 后台设置的标题也能搜到
             (entry.全部标题 + (entry.显示用多语言标题 ?? []).map(\.title)).contains { $0.localizedCaseInsensitiveContains(query) }
         }
+        // 收在正篇里的特别篇按特别篇的标题也能搜到正篇
+        return entries.filter { entry in matches(entry) || (groups[entry.id] ?? []).contains(where: matches) }
+    }
+
+    private var searchedOtherEntries: [本地资料库条目] {
+        let 快照 = 当前列表快照
+        return 过滤其他作品(快照.otherEntries, 特别篇分组: 快照.特别篇分组)
     }
 
     private var 有作品: Bool {
-        !listItems.isEmpty || !otherEntries.isEmpty
+        当前列表快照.有作品
     }
 
     /// 已登录的平台都无法同步这类作品时不能编辑，显示提示。
@@ -1090,6 +1395,11 @@ struct 资料库: View {
             if 可以编辑(entry) { otherEditorTarget = entry }
         } label: {
             Label("编辑", systemImage: "square.and.pencil")
+        }
+        Button {
+            开始选择(entry.id)
+        } label: {
+            Label("选择", systemImage: "checkmark.circle")
         }
         if let mal = entry.myAnimeList,
            !parentalControls.policy.blocksUntrustedExternalLinks,
@@ -1119,18 +1429,42 @@ struct 资料库: View {
             : []
     }
 
-    private var isShowingListPlaceholders: Bool {
-        guard !有作品 else { return false }
-        if auth.isRestoringSession || !library.已载入 { return true }
-        if library.条目.isEmpty, vndb导入中 { return true }
-        return false
+    private var 当前类型正在同步: Bool {
+        let active = 同步中平台.union(PaperVNSync中心.同步中平台(sync.任务))
+        if selectedType == .visualNovel {
+            return active.contains(.vndb) || bangumi导入中 || sync.正在导入Bangumi视觉小说
+        }
+        return 动画漫画同步中 || sync.正在同步动画漫画 || !active.isDisjoint(with: 资料库平台.动画漫画平台)
     }
 
-    private var searchedListItems: [用户列表项目] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return listItems }
+    private var 云端正在同步: Bool {
+        云端同步中 || PaperAccount账户.shared.正在同步资料库
+    }
 
-        return listItems.filter { item in
+    private func 是否显示占位(有作品: Bool) -> Bool {
+        资料库占位判定.应显示占位(
+            有作品: 有作品,
+            恢复会话中: 正在恢复会话,
+            本地已载入: library.已载入,
+            本地全部为空: library.条目.isEmpty,
+            当前类型本地为空: !library.条目.contains { $0.类型 == selectedType },
+            正在自动载入: 自动载入中计数 > 0,
+            待首次自动载入: 已自动载入 != automaticListLoadID,
+            当前类型正在同步: 当前类型正在同步,
+            云端正在同步: 云端正在同步,
+            本地载入失败: library.载入失败
+        )
+    }
+
+    private var isShowingListPlaceholders: Bool {
+        是否显示占位(有作品: 有作品)
+    }
+
+    private func 过滤视觉小说(_ items: [用户列表项目]) -> [用户列表项目] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return items }
+
+        return items.filter { item in
             if item.vn.title.localizedCaseInsensitiveContains(query) {
                 return true
             }
@@ -1139,6 +1473,10 @@ struct 资料库: View {
                     || title.latin?.localizedCaseInsensitiveContains(query) == true
             } == true
         }
+    }
+
+    private var searchedListItems: [用户列表项目] {
+        过滤视觉小说(listItems)
     }
 
     @ViewBuilder
@@ -1200,6 +1538,7 @@ struct 资料库: View {
     private func 资料库作品行视图(for entry: 本地资料库条目) -> 资料库作品行 {
         资料库作品行(
             entry: entry,
+            特别篇: 特别篇分组[entry.id] ?? [],
             isAverageRatingRevealed: revealedRatingIDs.contains(entry.id),
             revealAverageRating: {
                 blurRevealConfirmation.request(id: "library-rating-\(entry.id)") {
@@ -1230,7 +1569,7 @@ struct 资料库: View {
             )
             library.删除(id: 本地资料库条目.视觉小说ID(item.id))
         } catch {
-            apiService.errorMessage = error.localizedDescription
+            apiErrorMessage = error.localizedDescription
         }
 
         isDeleting = false
@@ -1250,6 +1589,12 @@ struct 资料库: View {
     private func editorTransitionID(for item: 用户列表项目) -> String {
         "LibraryEditorSheet-\(item.id)"
     }
+}
+
+private struct 资料库批量编辑目标: Identifiable {
+    let id = UUID()
+    let entries: [本地资料库条目]
+    let 类型: 作品类型
 }
 
 private struct 资料库编辑目标: Identifiable {
@@ -1320,11 +1665,11 @@ struct 资料库列表行: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @作品列表标题偏好读取 private var 标题偏好
-    @AppStorage("blurAverageRating") private var blurAverageRating = false
-    @AppStorage("contentFilterEnabled") private var contentFilterEnabled = false
-    @AppStorage("sexualThreshold") private var sexualThreshold: Double = 0.8
-    @AppStorage("violenceThreshold") private var violenceThreshold: Double = 1
-    @AppStorage("filterMode") private var filterMode: 内容过滤模式 = .both
+    @AppStorage(App设置键.blurAverageRating) private var blurAverageRating = false
+    @AppStorage(App设置键.contentFilterEnabled) private var contentFilterEnabled = false
+    @AppStorage(App设置键.sexualThreshold) private var sexualThreshold: Double = 0.8
+    @AppStorage(App设置键.violenceThreshold) private var violenceThreshold: Double = 1
+    @AppStorage(App设置键.filterMode) private var filterMode: 内容过滤模式 = .both
 
     private var coverCornerRadius: CGFloat {
         列表封面布局.圆角(horizontalSizeClass: horizontalSizeClass)
@@ -1350,7 +1695,8 @@ struct 资料库列表行: View {
                         ?? item.vn.image?.thumbnail
                         ?? ""
                 ),
-                contentMode: .fill
+                contentMode: .fill,
+                targetMaxPixelSize: 300
             )
             .frame(width: 72, height: 100)
             .clipped()
@@ -1395,187 +1741,6 @@ struct 资料库列表行: View {
             sexualThreshold: sexualThreshold,
             mode: filterMode
         )
-    }
-}
-
-struct CachedAsyncImage: View {
-    private static let decodedImageCache: NSCache<NSURL, PaperVNCachedImage> = {
-        let cache = NSCache<NSURL, PaperVNCachedImage>()
-        cache.countLimit = 240
-        return cache
-    }()
-
-    let url: URL?
-    var contentMode: ContentMode = .fill
-    var preservesOriginalAspectRatio = false
-    var maximumRetryAttempts: Int? = nil
-    var onImageLoaded: ((URL, Image, CGSize) -> Void)? = nil
-    var onImageReady: ((URL) -> Void)? = nil
-    var onImageLoadFailed: ((URL) -> Void)? = nil
-
-    @State private var loadedImage: Image?
-    @State private var loadedURL: URL?
-
-    private var remoteURL: URL? {
-        guard let url,
-              let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              url.host != nil else {
-            return nil
-        }
-        return url
-    }
-
-    var body: some View {
-        ZStack {
-            Color.secondary.opacity(0.12)
-
-            if let loadedImage, loadedURL == remoteURL {
-                loadedImage
-                    .resizable()
-                    .aspectRatio(
-                        contentMode: preservesOriginalAspectRatio
-                            ? .fit
-                            : contentMode
-                    )
-                    .transition(.opacity)
-            }
-        }
-        .task(id: remoteURL) {
-            guard loadedURL != remoteURL || loadedImage == nil else { return }
-            loadedImage = nil
-            loadedURL = nil
-
-            guard let remoteURL else { return }
-            if let cachedImage = Self.decodedImageCache.object(
-                forKey: remoteURL as NSURL
-            ) {
-                let image = swiftUIImage(from: cachedImage)
-                loadedImage = image
-                loadedURL = remoteURL
-                await prepareImmersiveTextSamplesIfNeeded(for: remoteURL)
-                guard !Task.isCancelled, remoteURL == self.remoteURL else {
-                    return
-                }
-                onImageReady?(remoteURL)
-                onImageLoaded?(remoteURL, image, cachedImage.size)
-                return
-            }
-            await loadImageWithRetry(from: remoteURL)
-        }
-        .animation(.easeInOut(duration: 0.2), value: loadedURL)
-    }
-
-    private func loadImageWithRetry(from url: URL) async {
-        var failedAttempts = 0
-
-        while !Task.isCancelled {
-            do {
-                let resource = try await fetchImage(
-                    from: url,
-                    bypassingCache: failedAttempts > 0
-                )
-                guard !Task.isCancelled, remoteURL == url else { return }
-                let image = swiftUIImage(from: resource.image)
-                loadedImage = image
-                loadedURL = url
-                await prepareImmersiveTextSamplesIfNeeded(
-                    for: url,
-                    data: resource.data
-                )
-                guard !Task.isCancelled, remoteURL == url else { return }
-                onImageReady?(url)
-                onImageLoaded?(url, image, resource.image.size)
-                return
-            } catch is CancellationError {
-                return
-            } catch let error as URLError where error.code == .cancelled {
-                return
-            } catch {
-                guard !Task.isCancelled, remoteURL == url else { return }
-                failedAttempts += 1
-                removeCachedResponse(for: url)
-
-                if let imageError = error as? 图片加载错误,
-                   !imageError.shouldRetry {
-                    onImageLoadFailed?(url)
-                    return
-                }
-                if let maximumRetryAttempts,
-                   failedAttempts >= max(1, maximumRetryAttempts) {
-                    onImageLoadFailed?(url)
-                    return
-                }
-
-                if failedAttempts > 1 {
-                    let baseDelay = min(
-                        pow(2, Double(failedAttempts - 2)),
-                        30
-                    )
-                    let delay = baseDelay + Double.random(in: 0...0.5)
-                    do {
-                        try await Task.sleep(for: .seconds(delay))
-                    } catch {
-                        return
-                    }
-                }
-            }
-        }
-    }
-
-    private func fetchImage(
-        from url: URL,
-        bypassingCache: Bool
-    ) async throws -> 已加载图片资源 {
-        let data = try await 图片数据请求协调器.shared.data(
-            from: url,
-            bypassingCache: bypassingCache
-        )
-
-        if let cachedImage = Self.decodedImageCache.object(
-            forKey: url as NSURL
-        ) {
-            return 已加载图片资源(image: cachedImage, data: data)
-        }
-
-        guard let decodedImage = PaperVNCachedImage(data: data) else {
-            throw 图片加载错误.invalidImageData
-        }
-        Self.decodedImageCache.setObject(
-            decodedImage,
-            forKey: url as NSURL
-        )
-        return 已加载图片资源(image: decodedImage, data: data)
-    }
-
-    private func prepareImmersiveTextSamplesIfNeeded(
-        for url: URL,
-        data: Data? = nil
-    ) async {
-        guard onImageReady != nil else { return }
-
-        if let data {
-            await 沉浸封面文字分析缓存.shared.prepare(data: data, for: url)
-            return
-        }
-        guard !沉浸封面文字分析缓存.shared.containsMap(for: url) else {
-            return
-        }
-        guard let data = try? await 图片数据请求协调器.shared.data(
-            from: url,
-            bypassingCache: false
-        ) else {
-            return
-        }
-        await 沉浸封面文字分析缓存.shared.prepare(data: data, for: url)
-    }
-
-    private func removeCachedResponse(for url: URL) {
-        URLCache.shared.removeCachedResponse(for: URLRequest(url: url))
-    }
-
-    private func swiftUIImage(from image: PaperVNCachedImage) -> Image {
-        return Image(uiImage: image)
     }
 }
 
@@ -1710,6 +1875,10 @@ final class 资料库分段栏视图: UIView {
     private var reconnectGeneration = 0
     /// 已经照着复制过的列表位置动画，避免同一个动画重复叠加。
     private let followedListAnimations = NSHashTable<CAAnimation>.weakObjects()
+    /// iPad：Picker 放进列表的滚动视图里、固定在可见区域顶部。展开、收起搜索框时列表位置的动画由系统在渲染进程里播放
+    /// （查不到可以复制的动画键），这时主线程还会忙一阵，从外面逐帧跟随来不及；放在列表内容里就和内容一起移动。
+    /// iPhone 仍放在列表外面，复制列表的位置动画（followListAnimation）。
+    private let 放进列表 = UIDevice.current.userInterfaceIdiom == .pad
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1800,6 +1969,11 @@ final class 资料库分段栏视图: UIView {
             movingContainer.layer.removeAnimation(forKey: key)
         }
         movingContainer.transform = .identity
+        if movingContainer.superview !== self {
+            addSubview(movingContainer)
+            movingContainer.layer.zPosition = 0
+            setNeedsLayout()
+        }
     }
 
     private func reconnectList(generation: Int, remainingAttempts: Int) {
@@ -1842,7 +2016,7 @@ final class 资料库分段栏视图: UIView {
         if movingContainer.bounds != contentBounds {
             movingContainer.bounds = contentBounds
         }
-        if movingContainer.center != contentCenter {
+        if movingContainer.superview === self, movingContainer.center != contentCenter {
             movingContainer.center = contentCenter
         }
 
@@ -1871,6 +2045,12 @@ final class 资料库分段栏视图: UIView {
         followListAnimation()
     }
 
+    /// Picker 放进列表后，这里只剩一个占位，触摸交给下面的列表（Picker 就在列表里）
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return movingContainer.superview !== self && hit === self ? nil : hit
+    }
+
     private func connectListIfNeeded() {
         // 跟随的列表已经离开窗口（被换掉了），断开后重新找。
         if let listScrollView, listScrollView.window == nil {
@@ -1896,6 +2076,12 @@ final class 资料库分段栏视图: UIView {
             if let candidate {
                 listScrollView = candidate
                 excludedListScrollView = nil
+                if 放进列表 {
+                    movingContainer.transform = .identity
+                    candidate.addSubview(movingContainer)
+                    // 盖在列表行上面
+                    movingContainer.layer.zPosition = 1000
+                }
                 if #available(iOS 26.0, *) {
                     candidate.topEdgeEffect.style = .soft
                     (edgeInteraction as? UIScrollEdgeElementContainerInteraction)?.scrollView = candidate
@@ -1934,6 +2120,7 @@ final class 资料库分段栏视图: UIView {
         }
         let distanceFromTop = listScrollView.contentOffset.y
             + listScrollView.adjustedContentInset.top
+
         // Picker停在导航栏底部，下拉时跟着内容顶部往下走，两者都按Picker自己的坐标算。
         // 大标题展开收起、开始刷新时，列表的inset先变，SwiftUI晚一点（有时晚一帧）才把覆盖层挪到新的安全区；
         // 只按inset差值算的话，这段时间Picker会停在旧位置顿一下。
@@ -1943,6 +2130,10 @@ final class 资料库分段栏视图: UIView {
         ).y
         let contentTop = listScrollView.convert(CGPoint.zero, to: self).y
         let offset = max(restingTop, contentTop)
+        if movingContainer.superview === listScrollView {
+            放在列表里(listScrollView, offset: offset, distanceFromTop: distanceFromTop)
+            return
+        }
         let shouldHideTopEdgeEffect = distanceFromTop <= 0.5
         // iOS 18没有滚动边缘效果，只需要跟随下拉。
         let needsEdgeVisibilityUpdate: Bool
@@ -1977,6 +2168,45 @@ final class 资料库分段栏视图: UIView {
         }
     }
 
+    /// 在列表内容坐标里摆放 Picker：平时贴在可见区域顶部（安全区下面），下拉时跟着内容顶部往下走。
+    /// 用的是列表的终点位置，系统播放列表位置动画时 Picker 作为内容的一部分一起移动。
+    /// offset 是 Picker 在占位视图里应有的位移（和放在列表外面时的算法相同），换算到列表内容坐标。
+    private func 放在列表里(_ list: UIScrollView, offset: CGFloat, distanceFromTop: CGFloat) {
+        let origin = convert(CGPoint(x: 0, y: offset), to: list)
+        let frame = CGRect(origin: origin, size: bounds.size)
+        let shouldHideTopEdgeEffect = distanceFromTop <= 0.5
+        let needsEdgeVisibilityUpdate: Bool
+        if #available(iOS 26.0, *) {
+            needsEdgeVisibilityUpdate = list.topEdgeEffect.isHidden != shouldHideTopEdgeEffect
+        } else {
+            needsEdgeVisibilityUpdate = false
+        }
+        guard movingContainer.frame != frame || needsEdgeVisibilityUpdate else { return }
+        isUpdatingPullDown = true
+        defer { isUpdatingPullDown = false }
+        // Sidebar 展开、收起等系统动画里宽度和横向位置变了：跟着这次动画变化，和列表一起移动；
+        // 纵向位置只按滚动重新摆放，不能带动画
+        let 横向变化 = movingContainer.frame.width != frame.width || movingContainer.frame.minX != frame.minX
+        if 横向变化, UIView.inheritedAnimationDuration > 0 {
+            movingContainer.frame = frame
+            if needsEdgeVisibilityUpdate, #available(iOS 26.0, *) {
+                list.topEdgeEffect.isHidden = shouldHideTopEdgeEffect
+            }
+            return
+        }
+        UIView.performWithoutAnimation {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            if needsEdgeVisibilityUpdate, #available(iOS 26.0, *) {
+                list.topEdgeEffect.isHidden = shouldHideTopEdgeEffect
+            }
+            if movingContainer.frame != frame {
+                movingContainer.frame = frame
+            }
+            CATransaction.commit()
+        }
+    }
+
     /// 导航栏收起或展开时（如点搜索框），系统用Core Animation移动列表，contentOffset直接是终点，
     /// SwiftUI也把Picker直接放到了终点。把列表的位置动画原样复制一份给Picker，
     /// 两者由同一套渲染时序驱动，才能逐帧对齐。
@@ -1991,7 +2221,7 @@ final class 资料库分段栏视图: UIView {
     }
 
     private func followListAnimation() {
-        guard let listScrollView else { return }
+        guard let listScrollView, movingContainer.superview !== listScrollView else { return }
         let listLayer = listScrollView.layer
         // 关闭搜索时系统会在相邻两帧各加一段（"bounds.origin"、"bounds.origin-2"），
         // 叠加起来才是完整位移，每一段都要跟。
@@ -2029,7 +2259,10 @@ final class 分段滚动视图: UIScrollView {
     /// 各段按文字算出的自然宽度。
     private var naturalWidths: [CGFloat] = []
     private var appliedSegmentWidths: [CGFloat] = []
-    private let edgeMask = CAGradientLayer()
+    /// 左右渐隐遮罩用视图而不是图层：宽度在 Sidebar 展开、收起等系统动画里变化时，跟着同一个动画变化，
+    /// 不会先缩到终点把右边裁掉。
+    private let edgeMaskView = 渐隐遮罩视图()
+    private var edgeMask: CAGradientLayer { edgeMaskView.gradientLayer }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -2048,7 +2281,7 @@ final class 分段滚动视图: UIScrollView {
         clipsToBounds = true
         edgeMask.startPoint = CGPoint(x: 0, y: 0.5)
         edgeMask.endPoint = CGPoint(x: 1, y: 0.5)
-        layer.mask = edgeMask
+        mask = edgeMaskView
         // 保留默认的触摸延迟：手指一按下就开始滑动时，分段控件根本收不到这次触摸，
         // 不会出现按下又松开的选中动画；按住不动约0.15秒后才交给分段控件
         addSubview(segmentedControl)
@@ -2099,10 +2332,15 @@ final class 分段滚动视图: UIScrollView {
         naturalWidths.reduce(0, +)
     }
 
-    /// 放得下时各段按比例放大拉满整行，放不下时用自然宽度并可以滚动。
+    /// 平分后每段都放得下最长的标题时平分整行（iPad 等宽屏）；
+    /// 否则放得下时各段按比例放大拉满整行，放不下时用自然宽度并可以滚动。
     private var segmentWidths: [CGFloat] {
         let total = contentWidth
         guard total > 0, bounds.width > total else { return naturalWidths }
+        let 平分宽度 = bounds.width / CGFloat(naturalWidths.count)
+        if let 最宽 = naturalWidths.max(), 平分宽度 >= 最宽 {
+            return naturalWidths.map { _ in 平分宽度 }
+        }
         return naturalWidths.map { $0 * bounds.width / total }
     }
 
@@ -2120,9 +2358,15 @@ final class 分段滚动视图: UIScrollView {
         let hasLeading = contentOffset.x > 1
         let hasTrailing = contentOffset.x + bounds.width < contentSize.width - 1
         let fade = min(28 / max(bounds.width, 1), 0.5)
+        if edgeMaskView.frame != bounds {
+            if UIView.inheritedAnimationDuration > 0 {
+                edgeMaskView.frame = bounds
+            } else {
+                UIView.performWithoutAnimation { edgeMaskView.frame = bounds }
+            }
+        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        edgeMask.frame = bounds
         edgeMask.colors = [
             (hasLeading ? UIColor.clear : .black).cgColor,
             UIColor.black.cgColor,
@@ -2136,9 +2380,15 @@ final class 分段滚动视图: UIScrollView {
     override func layoutSubviews() {
         super.layoutSubviews()
         let widths = segmentWidths
-        if appliedSegmentWidths != widths {
-            appliedSegmentWidths = widths
-            for (index, width) in widths.enumerated() where index < segmentedControl.numberOfSegments {
+        // 平分时交给分段控件自己平分（宽度设为0）：控件宽度在动画里变化时各段跟着一起变；
+        // 逐段指定的宽度不会跟随动画，展开 Sidebar 时各段会先缩到终点，右边空出一截
+        let 平分 = widths.count > 1
+            && widths.allSatisfy { abs($0 - widths[0]) < 0.5 }
+            && abs(widths.reduce(0, +) - bounds.width) < 1
+        let 设定宽度 = 平分 ? widths.map { _ in CGFloat(0) } : widths
+        if appliedSegmentWidths != 设定宽度 {
+            appliedSegmentWidths = 设定宽度
+            for (index, width) in 设定宽度.enumerated() where index < segmentedControl.numberOfSegments {
                 segmentedControl.setWidth(width, forSegmentAt: index)
             }
         }
@@ -2176,19 +2426,74 @@ struct 资料库状态标签: View {
     let title: String
     /// 动画、漫画与轻小说看到或读到第几话，跟在状态后面。
     var 进度: String? = nil
+    /// 赛博仓鼠模式：已有的资源，跟在进度后面。
+    var 已有资源: String? = nil
+    /// 特别篇与正篇合并显示：收在这部作品里的特别篇，跟在最后。
+    var 特别篇: 特别篇合并显示.进度? = nil
+
+    @ScaledMetric(relativeTo: .caption2) private var 图标框尺寸: CGFloat = 20
+
+    /// 同时存在下载进度与特别篇时，拆成「观看 / 已下载」上下对齐的两行，在同一块进度卡里呈现正篇与特别篇。
+    private var 使用双行进度块: Bool {
+        已有资源 != nil && 特别篇 != nil
+    }
+
+    private var 容器圆角: CGFloat {
+        图标框尺寸 / 2 + 4
+    }
 
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: symbolName)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 20, height: 20)
-                .background(Color.secondary.opacity(0.14), in: Circle())
-                .overlay {
-                    Circle()
-                        .stroke(Color.secondary.opacity(0.18), lineWidth: 0.5)
+        Group {
+            if 使用双行进度块 {
+                ViewThatFits(in: .horizontal) {
+                    双行网格
+                    双行折行
                 }
-                .contentShape(Circle())
+            } else if 已有资源 != nil || 特别篇 != nil {
+                ViewThatFits(in: .horizontal) {
+                    单行固定
+                    双行网格
+                    双行折行
+                }
+            } else {
+                基础单行
+            }
+        }
+        .padding(.leading, 4)
+        .padding(.trailing, 9)
+        .padding(.vertical, 4)
+        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 容器圆角, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 容器圆角, style: .continuous)
+                .stroke(Color.secondary.opacity(0.16), lineWidth: 0.5)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// 仅有状态与进度时的单行显示；超宽辅助功能大字号下在圆形图标右侧折行。
+    private var 基础单行: some View {
+        HStack(spacing: 6) {
+            圆形图标(symbolName)
+
+            元数据流式布局(间距: 6, 行距: 2) {
+                Text(verbatim: title)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                if let 进度 {
+                    Text(verbatim: 进度)
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.tertiary)
+                }
+            }
+        }
+    }
+
+    /// 只有「已有资源」或只有「特别篇」其中一项时，空间足够则保持单行胶囊。
+    private var 单行固定: some View {
+        HStack(spacing: 6) {
+            圆形图标(symbolName)
 
             Text(verbatim: title)
                 .font(.caption)
@@ -2200,16 +2505,183 @@ struct 资料库状态标签: View {
                     .monospacedDigit()
                     .foregroundStyle(.tertiary)
             }
+
+            if let 已有资源 {
+                已有资源标记(text: 已有资源)
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+
+            if let 特别篇 {
+                特别篇标记(进度: 特别篇)
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
         }
-        .padding(.leading, 4)
-        .padding(.trailing, 9)
-        .padding(.vertical, 4)
-        .background(Color.secondary.opacity(0.08), in: Capsule())
-        .overlay {
-            Capsule()
-                .stroke(Color.secondary.opacity(0.16), lineWidth: 0.5)
-        }
+        .lineLimit(1)
         .fixedSize()
+    }
+
+    /// 同一块进度容器内按列对齐的两行：
+    /// - 有下载进度时：第一行为观看（状态、正篇、特别篇），第二行为已下载（正篇、特别篇）。
+    /// - 仅有特别篇且单行放不下时：第一行为正篇，第二行为特别篇。
+    private var 双行网格: some View {
+        Grid(alignment: .leading, horizontalSpacing: 6, verticalSpacing: 4) {
+            GridRow {
+                圆形图标(symbolName)
+
+                Text(verbatim: title)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                if let 进度 {
+                    Text(verbatim: 进度)
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.tertiary)
+                        .gridColumnAlignment(.trailing)
+                } else if 已有资源 != nil, 特别篇 != nil {
+                    Color.clear
+                        .gridCellUnsizedAxes([.horizontal, .vertical])
+                }
+
+                if 已有资源 != nil, let 特别篇 {
+                    特别篇标记(进度: 特别篇)
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+
+            if let 已有资源 {
+                GridRow {
+                    辅助图标("internaldrive.fill")
+
+                    Text("已下载")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    Text(verbatim: 已有资源)
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.tertiary)
+                        .gridColumnAlignment(.trailing)
+
+                    if let 特别篇, let 已下载 = 特别篇.已下载 {
+                        特别篇标记(已完成: 已下载, 总数: 特别篇.总数, 是下载: true)
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .padding(.bottom, 2)
+            } else if let 特别篇 {
+                GridRow {
+                    辅助图标("rectangle.stack.fill")
+
+                    Text("特别篇")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    Text(verbatim: "\(特别篇.已看完)/\(特别篇.总数)")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.tertiary)
+                        .gridColumnAlignment(.trailing)
+                }
+                .padding(.bottom, 2)
+            }
+        }
+        .lineLimit(1)
+        .fixedSize()
+    }
+
+    /// 极窄宽度或超大辅助功能字体下的保底布局：每一行仍在各自图标右侧折行。
+    private var 双行折行: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                圆形图标(symbolName)
+
+                元数据流式布局(间距: 6, 行距: 2) {
+                    Text(verbatim: title)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    if let 进度 {
+                        Text(verbatim: 进度)
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(.tertiary)
+                    }
+
+                    if 已有资源 != nil, let 特别篇 {
+                        特别篇标记(进度: 特别篇)
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+            }
+
+            if let 已有资源 {
+                HStack(spacing: 6) {
+                    辅助图标("internaldrive.fill")
+
+                    元数据流式布局(间距: 6, 行距: 2) {
+                        Text("已下载")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        Text(verbatim: 已有资源)
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(.tertiary)
+
+                        if let 特别篇, let 已下载 = 特别篇.已下载 {
+                            特别篇标记(已完成: 已下载, 总数: 特别篇.总数, 是下载: true)
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+                .padding(.bottom, 2)
+            } else if let 特别篇 {
+                HStack(spacing: 6) {
+                    辅助图标("rectangle.stack.fill")
+
+                    元数据流式布局(间距: 6, 行距: 2) {
+                        Text("特别篇")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        Text(verbatim: "\(特别篇.已看完)/\(特别篇.总数)")
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .padding(.bottom, 2)
+            }
+        }
+    }
+
+    private func 圆形图标(_ systemName: String) -> some View {
+        Image(systemName: systemName)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .frame(width: 图标框尺寸, height: 图标框尺寸)
+            .background(Color.secondary.opacity(0.14), in: Circle())
+            .overlay {
+                Circle()
+                    .stroke(Color.secondary.opacity(0.18), lineWidth: 0.5)
+            }
+            .contentShape(Circle())
+    }
+
+    /// 第二行（已下载 / 特别篇）的辅助图标：不加圆形底，与第一行圆形图标中轴对齐，保持主次分明。
+    private func 辅助图标(_ systemName: String) -> some View {
+        Image(systemName: systemName)
+            .font(.caption2.weight(.medium))
+            .imageScale(.small)
+            .foregroundStyle(.secondary)
+            .frame(width: 图标框尺寸)
     }
 }
 
@@ -2222,13 +2694,18 @@ struct 资料库作品行: View {
     let revealAverageRating: (() -> Void)?
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @作品列表标题偏好读取 private var 标题偏好
-    @AppStorage("blurAverageRating") private var blurAverageRating = false
+    @AppStorage(App设置键.blurAverageRating) private var blurAverageRating = false
     @AppStorage private var ratingSources: String
     @AppStorage private var ratingMethod: String
     private let 评分快照 = 作品评分快照存储.shared
+    private var 仓鼠模式: 赛博仓鼠模式状态
+    /// “特别篇与正篇合并显示”时收在这部作品里的特别篇。
+    let 特别篇: [本地资料库条目]
 
-    init(entry: 本地资料库条目, isAverageRatingRevealed: Bool = false, revealAverageRating: (() -> Void)? = nil) {
+    init(entry: 本地资料库条目, 特别篇: [本地资料库条目] = [], isAverageRatingRevealed: Bool = false, revealAverageRating: (() -> Void)? = nil) {
         self.entry = entry
+        self.特别篇 = 特别篇
+        仓鼠模式 = 赛博仓鼠模式状态(entry.类型)
         self.isAverageRatingRevealed = isAverageRatingRevealed
         self.revealAverageRating = revealAverageRating
         // 读取“评分”设置只是为了设置改变时重新合成
@@ -2238,6 +2715,17 @@ struct 资料库作品行: View {
 
     var body: some View {
         var 内容 = 作品列表行内容(entry, 标题: 标题偏好)
+        let 有正篇下载 = 仓鼠模式.已启用 && entry.持有?.话?.isEmpty == false
+        let 有特别篇下载 = 仓鼠模式.已启用 && 特别篇.contains { $0.持有?.话?.isEmpty == false }
+        if 有正篇下载 {
+            内容.已有资源 = entry.持有?.列表文本(总话数: entry.总数)
+        } else if 有特别篇下载 {
+            内容.已有资源 = entry.总数.map { "0/\($0)" } ?? "0"
+        }
+        内容.特别篇 = 特别篇合并显示.标记进度(
+            特别篇,
+            包含下载: 仓鼠模式.已启用 && (有正篇下载 || 有特别篇下载)
+        )
         // 打开过详情页的作品，按详情页的各平台评分合成，和详情页显示的一致
         if let 快照 = 评分快照.快照(entry.id) {
             内容.平均评分 = 快照.综合评分.map { .数值($0.分数 * 10) }
@@ -2246,7 +2734,11 @@ struct 资料库作品行: View {
         内容.显示平均评分 = revealAverageRating
 
         return 作品列表行(场景: .library, 内容: 内容) {
-            CachedAsyncImage(url: entry.封面地址.flatMap(URL.init(string:)), contentMode: .fill)
+            CachedAsyncImage(
+                url: entry.封面地址.flatMap(URL.init(string:)),
+                contentMode: .fill,
+                targetMaxPixelSize: ceil(max(列表封面布局.宽度, 列表封面布局.高度) * 3)
+            )
                 .frame(width: 列表封面布局.宽度, height: 列表封面布局.高度)
                 .clipped()
                 .frame(width: 列表封面布局.宽度, height: 列表封面布局.高度)
@@ -2365,8 +2857,76 @@ private struct 同步任务按钮图标: View {
         case .失败:
             Image(systemName: "exclamationmark.arrow.triangle.2.circlepath")
                 .foregroundStyle(.red)
+        case .可添加作品:
+            // 和需要确认一样提醒用户；点按后打开同步任务页面选择
+            Image(systemName: "exclamationmark.arrow.trianglehead.2.clockwise.rotate.90")
+                .foregroundStyle(.orange)
         case .缺失作品, nil:
             Image(systemName: "arrow.triangle.2.circlepath")
         }
     }
+}
+
+/// iPad：读取所在 UITabBarController 的 Sidebar 是否隐藏。SwiftUI 没有公开这个状态；
+/// Sidebar 展开、收起时内容区的尺寸或安全区会变化，借这两个时机重新读取。
+private struct Sidebar隐藏检测: UIViewRepresentable {
+    let 变化: (Bool) -> Void
+
+    func makeUIView(context: Context) -> 检测视图 {
+        let view = 检测视图()
+        view.isUserInteractionEnabled = false
+        view.变化 = 变化
+        return view
+    }
+
+    func updateUIView(_ view: 检测视图, context: Context) {
+        view.变化 = 变化
+    }
+
+    final class 检测视图: UIView {
+        var 变化: ((Bool) -> Void)?
+        private var 上次: Bool?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            读取()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            读取()
+        }
+
+        override func safeAreaInsetsDidChange() {
+            super.safeAreaInsetsDidChange()
+            读取()
+        }
+
+        private func 读取() {
+            guard window != nil, let tabBarController = 所在标签栏控制器 else { return }
+            let hidden = tabBarController.sidebar.isHidden
+            guard hidden != 上次 else { return }
+            上次 = hidden
+            // 布局过程中不改 SwiftUI 状态
+            DispatchQueue.main.async { [变化] in 变化?(hidden) }
+        }
+
+        private var 所在标签栏控制器: UITabBarController? {
+            var responder: UIResponder? = self
+            while let current = responder {
+                if let controller = current as? UIViewController,
+                   let tabBarController = controller.tabBarController ?? (controller as? UITabBarController) {
+                    return tabBarController
+                }
+                responder = current.next
+            }
+            return nil
+        }
+    }
+}
+
+/// 分段栏左右渐隐的遮罩
+private final class 渐隐遮罩视图: UIView {
+    override class var layerClass: AnyClass { CAGradientLayer.self }
+    var gradientLayer: CAGradientLayer { layer as! CAGradientLayer }
 }

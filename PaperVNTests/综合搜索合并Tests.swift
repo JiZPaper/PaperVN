@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import PaperVN
 
@@ -171,5 +172,77 @@ struct 智能搜索模型动画漫画Tests {
         }
         let 动画 = try await 引擎.搜索("孤独摇滚")
         #expect(动画.命中.first?.类型 == .动画)
+    }
+}
+
+/// 名称库里的详情（搜索结果卡片的内容）和设备上的排序。
+@MainActor
+struct 名称库详情Tests {
+    @Test func 解码AniList对象() {
+        let 数据 = Data(#"{"anilist":{"id":14355,"idMal":14355,"type":"ANIME","format":"TV_SHORT","isAdult":false,"countryOfOrigin":"JP","startDate":{"year":2013},"title":{"native":"ヤマノススメ","romaji":"Yama no Susume","english":"Encouragement of Climb"},"coverImage":{"extraLarge":"https://example.com/a.jpg"}}}"#.utf8)
+        let 作品 = 智能搜索详情.作品(编号: "a14355", 数据)
+        #expect(作品?.类型 == .anime)
+        #expect(作品?.malID == 14355)
+        #expect(作品?.aniListID == 14355)
+        #expect(作品?.封面 == "https://example.com/a.jpg")
+        #expect(作品?.年份 == 2013)
+        #expect(作品?.格式 == "TV SHORT")
+    }
+
+    @Test func 解码Bangumi条目和只有名字的条目() {
+        let 键 = "n\(0x4000_0000 + 1984)"
+        let bangumi = 智能搜索详情.作品(编号: 键, Data(#"{"bangumi":{"id":1984,"name":"老人と海","name_cn":"老人与海","date":"1999-07-03","platform":"小说","nsfw":false,"images":{"large":"https://example.com/b.jpg"}}}"#.utf8))
+        #expect(bangumi?.类型 == .lightNovel)
+        #expect(bangumi?.bangumiID == 1984)
+        #expect(bangumi?.年份 == 1999)
+        #expect(bangumi?.多语言标题.contains { $0.title == "老人与海" } == true)
+        let 名字 = 智能搜索详情.作品(编号: "m42", Data(#"{"title":"Some Manga"}"#.utf8))
+        #expect(名字?.标题 == "Some Manga")
+        #expect(名字?.类型 == .manga)
+        #expect(智能搜索详情.作品(编号: "m42", Data("{}".utf8)) == nil)
+    }
+
+    @Test func 其他排序方式在设备上排列() throws {
+        func 作品(_ id: String, _ rating: Double?, _ released: String?) throws -> 视觉小说搜索结果 {
+            var 对象: [String: Any] = ["id": id, "title": id]
+            if let rating { 对象["rating"] = rating }
+            if let released { 对象["released"] = released }
+            return try JSONDecoder().decode(视觉小说搜索结果.self, from: JSONSerialization.data(withJSONObject: 对象))
+        }
+        let 列表 = [try 作品("v1", 70, "2010-01-01"), try 作品("v2", nil, "tba"), try 作品("v3", 85, "2020-05-05"), try 作品("v4", 70, nil)]
+        #expect(综合搜索合并.本地排序(列表, 排序: .rating, 降序: true).map(\.id) == ["v3", "v1", "v4", "v2"])
+        #expect(综合搜索合并.本地排序(列表, 排序: .released, 降序: false).map(\.id) == ["v1", "v3", "v2", "v4"])
+        #expect(综合搜索合并.本地排序(列表, 排序: .relevance, 降序: true).map(\.id) == ["v1", "v2", "v3", "v4"])
+    }
+}
+
+/// 出过一次结果后改关键词：保留上一次的结果，不回到载入占位；清空搜索框后重新开始。
+@MainActor
+struct 搜索结果保留Tests {
+    private func 等待完成(_ 模型: 智能搜索视图模型) async {
+        for _ in 0..<200 where 模型.正在搜索 {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    @Test func 改关键词时保留上一次的结果() async {
+        let 模型 = 智能搜索视图模型()
+        #expect(!模型.已显示过结果)
+        模型.更新(关键词: "clannad", 可用: true, 筛选: .init())
+        await 等待完成(模型)
+        #expect(模型.已显示过结果)
+        let 上一次 = 模型.结果集.命中.map(\.编号)
+        #expect(!上一次.isEmpty)
+
+        模型.更新(关键词: "steins", 可用: true, 筛选: .init())
+        // 新结果出来之前：仍是“已显示过结果”，页面继续显示上一次的结果
+        #expect(模型.正在搜索)
+        #expect(模型.已显示过结果)
+        #expect(模型.结果集.命中.map(\.编号) == 上一次)
+        await 等待完成(模型)
+        #expect(模型.结果集.命中.map(\.编号) != 上一次)
+
+        模型.更新(关键词: "", 可用: true, 筛选: .init())
+        #expect(!模型.已显示过结果)
     }
 }

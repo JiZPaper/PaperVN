@@ -62,8 +62,10 @@ nonisolated enum 作品多语言标题 {
     }
 
     /// 平台上写错的标题改成官方写法。目前只有 LoveLive!：MAL、AniList 等写成“Love Live!”，官方写法没有空格。
+    /// 每个标题显示时都会调用（资料库里每一行都要算），绝大多数标题不需要改，先用普通查找排除，不用正则。
     static func 校正(_ title: String) -> String {
-        title.replacing(/(?i)\bLove Live!/, with: "LoveLive!")
+        guard title.range(of: "Love Live!", options: .caseInsensitive) != nil else { return title }
+        return title.replacing(/(?i)\bLove Live!/, with: "LoveLive!")
     }
 
     /// AniList 的出品国家换成语言代码。

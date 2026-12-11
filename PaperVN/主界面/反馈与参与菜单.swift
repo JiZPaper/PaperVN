@@ -59,12 +59,12 @@ struct 反馈与参与菜单: View {
             // 数据维护的详情要编辑贡献的翻译，翻译页面读取登录状态
             .environmentObject(auth)
             .平台近全屏弹窗(dragIndicator: .hidden)
-            .navigationTransition(.zoom(sourceID: "FeedbackSheet", in: namespace))
+            .弹窗缩放转场(sourceID: "FeedbackSheet", in: namespace)
         }
         .sheet(isPresented: $showTodayRecommendationSheet) {
             Today推荐页面(vndbAccount: PaperAccount账户.shared.Today账户)
                 .平台近全屏弹窗(dragIndicator: .hidden)
-                .navigationTransition(.zoom(sourceID: "FeedbackSheet", in: namespace))
+                .弹窗缩放转场(sourceID: "FeedbackSheet", in: namespace)
         }
     }
 }

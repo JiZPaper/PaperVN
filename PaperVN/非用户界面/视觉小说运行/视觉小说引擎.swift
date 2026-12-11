@@ -71,10 +71,10 @@ nonisolated enum 视觉小说引擎: String, Codable, Hashable, Sendable, CaseIt
     var 运行方式: 视觉小说运行方式? {
         switch self {
         case .nscripter: .nscripter
-        case .siglus: .siglus
-        case .kirikiri: .kirikiri
-        case .realLive, .avg32, .uk2: .帧缓冲
-        case .yuris: .yuris
+        case .siglus: 视觉小说运行库.有Siglus ? .siglus : nil
+        case .kirikiri: 视觉小说运行库.有KiriKiri ? .kirikiri : nil
+        case .realLive, .avg32, .uk2: 视觉小说运行库.有Siglus ? .帧缓冲 : nil
+        case .yuris: 视觉小说运行库.有媒体解码 ? .yuris : nil
         case .renPy: .renPy
         case .tyranoScript, .rpgMakerMV, .rpgMakerMZ, .renPyWeb, .html5: .网页
         default: nil
@@ -91,6 +91,27 @@ nonisolated enum 视觉小说引擎: String, Codable, Hashable, Sendable, CaseIt
         default: "reallive"
         }
     }
+}
+
+/// 引擎的原生库（KiriKiriCore、SiglusCore）不是每个平台都有；没有时，对应引擎按“暂时无法运行”处理。
+nonisolated enum 视觉小说运行库 {
+    /// krkr2 引擎本体。macOS 版的 KiriKiriCore 目前只有媒体解码
+    #if canImport(KiriKiri) && os(iOS)
+    static let 有KiriKiri = true
+    #else
+    static let 有KiriKiri = false
+    #endif
+    /// KiriKiriCore 里的 FFmpeg 影片和 Ogg Vorbis 解码（YU-RIS 的声音要用）
+    #if canImport(KiriKiri)
+    static let 有媒体解码 = true
+    #else
+    static let 有媒体解码 = false
+    #endif
+    #if canImport(Siglus)
+    static let 有Siglus = true
+    #else
+    static let 有Siglus = false
+    #endif
 }
 
 nonisolated enum 视觉小说运行方式: Sendable {

@@ -5,11 +5,11 @@
   PaperVNThemeSongMap-<版本>.json.deflate   原始 DEFLATE 压缩（App 用 Foundation 的 zlib 解压）
   manifest.json                              {format, version, file, bytes, jsonBytes, sha256}
 
-格式和作品映射相同（见 Tools/发布作品映射.py）。format 是映射文件的结构版本，旧版 App 只接受自己认识的 format。
+格式和作品映射相同（见 PaperVN服务/deploy/vps/work-map.mjs 的 publish）。format 是映射文件的结构版本，旧版 App 只接受自己认识的 format。
 
 用法：
   python3 Tools/发布主题曲映射.py <输出目录>
-现在映射由服务器发布（deploy/vps/theme-song-map.mjs，格式相同），这个脚本只在本机测试静默更新时用。
+现在映射由服务器发布（PaperVN服务/deploy/vps/theme-song-map.mjs，格式相同），这个脚本只在本机测试静默更新时用。
 """
 
 import hashlib

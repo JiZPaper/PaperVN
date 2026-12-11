@@ -22,6 +22,8 @@ struct 标签浏览: Hashable, Identifiable {
     let 候选: [标签]
     /// 来源作品或角色的名称，“+”菜单里那一组的标题用
     var 来源名称 = ""
+    /// 候选不是来源作品的标签时（搜索首页的热门标签、标签列表），“+”菜单里那一组的标题
+    var 候选标题: String? = nil
 
     var id: String { "\(对象)|" + 已选.map(\.值).joined(separator: ",") }
 }
@@ -222,6 +224,7 @@ struct 标签浏览栏: View {
     let 标签: [标签浏览.标签]
     let 候选: [标签浏览.标签]
     let 来源名称: String
+    var 候选标题: String? = nil
     /// 这组条件是否还是“同时带有”（在筛选里改成“任一”或“排除”后不显示说明）
     let 同时带有: Bool
     let 移除: (String) -> Void
@@ -286,7 +289,7 @@ struct 标签浏览栏: View {
         let 可加 = 候选.filter { !已有.contains($0.值) }.prefix(8)
         return Menu {
             if !可加.isEmpty {
-                Section(对象.候选标题(来源: 来源名称)) {
+                Section(候选标题 ?? 对象.候选标题(来源: 来源名称)) {
                     ForEach(Array(可加)) { tag in
                         Button {
                             withAnimation(.snappy(duration: 0.24)) { 添加(tag) }

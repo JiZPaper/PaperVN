@@ -3,143 +3,6 @@ import Observation
 import AuthenticationServices
 import SwiftUI
 
-@MainActor
-@Observable
-final class 简介翻译下载状态 {
-    static let shared = 简介翻译下载状态()
-
-    var isDownloading = false
-    var progress = 0.0
-    var stage: VNDB简介翻译下载阶段 = .connecting
-    var source: VNDB简介翻译数据源 = VNDB简介翻译数据源.优先顺序().first ?? .github
-    var downloadError: String?
-    var downloadedAt = VNDB简介人工翻译.完整下载日期
-    var availableUpdate: VNDB简介翻译版本?
-    var updateError: String?
-    private var downloadGeneration = UUID()
-    private var isCheckingForUpdate = false
-    private var lastUpdateCheck: Date?
-
-    private static let 忽略版本设置键 = "ignoredDescriptionTranslationRevision"
-
-    var statusText: String { stage.localizedTitle(source: source) }
-
-    var progressPercent: Int {
-        min(max(Int(progress * 100), 0), 100)
-    }
-
-    private init() {}
-
-    func download() async {
-        guard !isDownloading else { return }
-        downloadError = await runDownload()
-    }
-
-    func checkForUpdate() async {
-        guard !isCheckingForUpdate,
-              !isDownloading,
-              availableUpdate == nil,
-              VNDB简介人工翻译.已有完整下载,
-              VNDB简介翻译模式.current != .openSourceFetch else {
-            return
-        }
-        if let lastUpdateCheck,
-           Date().timeIntervalSince(lastUpdateCheck) < 30 * 60 {
-            return
-        }
-
-        isCheckingForUpdate = true
-        lastUpdateCheck = Date()
-        defer { isCheckingForUpdate = false }
-
-        guard let update = await VNDB简介人工翻译.检查完整翻译文件更新(),
-              update.revision != UserDefaults.standard.string(
-                forKey: Self.忽略版本设置键
-              ),
-              !isDownloading else {
-            return
-        }
-        availableUpdate = update
-    }
-
-    func ignore(_ update: VNDB简介翻译版本) {
-        UserDefaults.standard.set(
-            update.revision,
-            forKey: Self.忽略版本设置键
-        )
-        availableUpdate = nil
-    }
-
-    func installUpdate() async {
-        availableUpdate = nil
-        guard !isDownloading else { return }
-        updateError = await runDownload()
-    }
-
-    private func runDownload() async -> String? {
-        isDownloading = true
-        progress = 0
-        stage = .connecting
-        downloadError = nil
-        updateError = nil
-        let generation = UUID()
-        downloadGeneration = generation
-
-        return await performDownload(generation: generation)
-    }
-
-    private func performDownload(generation: UUID) async -> String? {
-        defer {
-            if downloadGeneration == generation {
-                isDownloading = false
-            }
-        }
-
-        do {
-            try await VNDB简介人工翻译.下载完整翻译文件(
-                progress: { fraction in
-                    await MainActor.run { [weak self] in
-                        guard let self,
-                              self.downloadGeneration == generation else { return }
-                        self.progress = max(self.progress, fraction)
-                    }
-                },
-                stage: { stage in
-                    await MainActor.run { [weak self] in
-                        guard let self,
-                              self.downloadGeneration == generation,
-                              stage.rawValue >= self.stage.rawValue else { return }
-                        self.stage = stage
-                    }
-                },
-                source: { source in
-                    await MainActor.run { [weak self] in
-                        guard let self,
-                              self.downloadGeneration == generation else { return }
-                        self.source = source
-                        self.stage = .connecting
-                        self.progress = 0
-                    }
-                }
-            )
-            guard downloadGeneration == generation else { return nil }
-            downloadedAt = VNDB简介人工翻译.完整下载日期 ?? Date()
-            UserDefaults.standard.set(
-                true,
-                forKey: VNDB简介人工翻译.完整下载设置键
-            )
-            return nil
-        } catch is CancellationError {
-            return nil
-        } catch let error as URLError where error.code == .cancelled {
-            return nil
-        } catch {
-            guard downloadGeneration == generation else { return nil }
-            return error.localizedDescription
-        }
-    }
-}
-
 private struct 简介翻译更新提示修饰器: ViewModifier {
     @State private var downloadState = 简介翻译下载状态.shared
 
@@ -318,7 +181,7 @@ private struct 简介翻译下载设置区: View {
     var body: some View {
         Group {
             Picker(
-                "偏好翻译模式",
+                "翻译模式",
                 selection: Binding(
                     get: { mode },
                     set: { select($0) }
@@ -375,7 +238,7 @@ private struct 简介翻译下载设置区: View {
             }
         } message: {
             Text(
-                "“开源项目（离线）”模式需要下载完整翻译文件（约\(VNDB简介人工翻译.完整翻译文件大小文本)）"
+                "使用“开源项目（离线）”模式需要下载完整翻译文件（约\(VNDB简介人工翻译.完整翻译文件大小文本)）。"
             )
         }
         .alert("无法下载简介翻译", isPresented: showsErrorAlert) {
@@ -704,9 +567,11 @@ private struct 共享年龄范围设置行: View {
     }
 }
 
-private struct Today模块显示设置区: View {
+struct Today模块显示设置区: View {
     @EnvironmentObject private var auth: 用户登录
     @ObservedObject private var sync = PaperVNSync中心.shared
+    /// 问候时的名字可以用 Paper账户的昵称：登录、改昵称后列表要更新
+    @ObservedObject private var paperAccount = PaperAccount账户.shared
     @AppStorage(Today问候名称.来源键) private var greetingNameSource = ""
     @State private var config = Today显示配置.load()
     @AppStorage(为你推荐设置.启用键)
@@ -718,7 +583,9 @@ private struct Today模块显示设置区: View {
             Toggle("今日更新", isOn: $config.showUpdates)
             Toggle("放送表", isOn: $config.showAiringSchedule)
             Toggle("为你推荐", isOn: $isRecommendationEnabled)
-            Toggle("最近活动", isOn: $config.showEvents)
+            if Today显示配置.显示最近活动板块 {
+                Toggle("最近活动", isOn: $config.showEvents)
+            }
             Toggle("随机语录", isOn: $config.showQuotes)
 
             if downloadState.isDownloading {
@@ -746,8 +613,11 @@ private struct Today模块显示设置区: View {
         if !accounts.isEmpty {
             Section {
                 Picker("问候时的名字", selection: Binding(
-                    get: { accounts.contains { $0.id == greetingNameSource } ? greetingNameSource : accounts[0].id },
-                    set: { greetingNameSource = $0 }
+                    get: { Today问候名称.当前选择(auth: auth, 选择: greetingNameSource) ?? accounts[0].id },
+                    set: {
+                        Today问候名称.记下选择时的Paper账户()
+                        greetingNameSource = $0
+                    }
                 )) {
                     ForEach(accounts) { account in
                         Text(verbatim: "\(account.名字) · \(account.平台)").tag(account.id)
@@ -762,89 +632,34 @@ struct 语言与地区: View {
     @Binding var isPresented: Bool
     var showsDismissButton: Bool = true
 
-    @Environment(\.colorScheme) private var colorScheme
-    @AppStorage("preferredTitleLang") private var preferredTitleLang: 标题语言 = .original
-    @AppStorage("fallbackTitleLang") private var fallbackTitleLang: 标题语言 = .original
-    @AppStorage("subTitleLang") private var subTitleLang: 副标题语言 = .none
-    @AppStorage("staffNameLang") private var staffNameLang: 制作人员语言 = .romaji
-    @AppStorage("allowUnofficialTitles") private var allowUnofficialTitles = false
-    @AppStorage("descriptionTranslationLanguage")
+    @AppStorage(App设置键.staffNameLang) private var staffNameLang: 制作人员语言 = .romaji
+    @AppStorage(App设置键.descriptionTranslationLanguage)
     private var descriptionTranslationLanguage: 简介翻译语言 = .simplifiedChinese
     @AppStorage(Steam评论语言.设置键)
     private var steamReviewLanguages = Steam评论语言.allCases.map(\.rawValue).joined(separator: ",")
     @AppStorage(活动地区偏好.设置键)
     private var activityRegionSelection = 活动地区偏好.默认值
 
-    @State private var showsTranslationModePopover = false
-
     var body: some View {
         平台滚动页面 {
-            Section {
-                Picker("偏好语言", selection: $preferredTitleLang) {
-                    ForEach(标题语言.allCases) { language in
-                        Text(verbatim: language.localizedTitle)
-                            .tag(language)
-                    }
-                }
-
-                Picker("备用语言", selection: $fallbackTitleLang) {
-                    ForEach(标题语言.allCases) { language in
-                        Text(verbatim: language.localizedTitle)
-                            .tag(language)
-                            .disabled(
-                                preferredTitleLang != .original
-                                    && language == preferredTitleLang
-                            )
-                    }
-                }
-                .disabled(preferredTitleLang == .original)
-
-                Picker("副标题语言", selection: $subTitleLang) {
-                    ForEach(副标题语言.allCases) { language in
-                        Text(verbatim: language.localizedTitle)
-                            .tag(language)
-                            .disabled(
-                                language != .none
-                                    && language.对应的标题语言 == preferredTitleLang
-                            )
-                    }
-                }
-
-                Toggle("允许非官方标题", isOn: $allowUnofficialTitles)
-            } header: {
-                Text("标题")
-            } footer: {
-                Text("PaperVN按照“偏好语言＞备用语言＞默认标题”的顺序获取标题。")
-            }
+            作品标题设置区()
 
             Section {
-                Picker("翻译语言", selection: $descriptionTranslationLanguage) {
+                Picker("偏好语言", selection: $descriptionTranslationLanguage) {
                     ForEach(简介翻译语言.allCases) { language in
                         Text(verbatim: language.title)
                             .tag(language)
                     }
                 }
 
-                简介翻译下载设置区()
+                if descriptionTranslationLanguage.需要翻译 {
+                    简介翻译下载设置区()
+                }
             } header: {
-                HStack {
-                    Text("视觉小说简介与标签")
-                    Spacer()
-                    Button {
-                        showsTranslationModePopover = true
-                    } label: {
-                        Image(systemName: "questionmark.circle")
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("偏好翻译模式")
-                    .popover(
-                        isPresented: $showsTranslationModePopover,
-                        attachmentAnchor: .rect(.bounds),
-                        arrowEdge: .top
-                    ) {
-                        translationModePopover
-                            .presentationCompactAdaptation(.popover)
-                    }
+                Text("简介")
+            } footer: {
+                if let footer = 简介翻译设置说明.文本(language: descriptionTranslationLanguage) {
+                    Text(footer)
                 }
             }
 
@@ -906,24 +721,6 @@ struct 语言与地区: View {
                 }
             }
         }
-        .onChange(of: preferredTitleLang) { _, newValue in
-            normalizeTitleLanguageSettings(preferred: newValue)
-        }
-        .onChange(of: fallbackTitleLang) { _, newValue in
-            if preferredTitleLang != .original,
-               newValue == preferredTitleLang {
-                fallbackTitleLang = .original
-            }
-        }
-        .onChange(of: subTitleLang) { _, newValue in
-            if newValue != .none,
-               newValue.对应的标题语言 == preferredTitleLang {
-                subTitleLang = .none
-            }
-        }
-        .onAppear {
-            normalizeTitleLanguageSettings(preferred: preferredTitleLang)
-        }
     }
 
     private var selectedSteamLanguages: Set<Steam评论语言> {
@@ -981,58 +778,6 @@ struct 语言与地区: View {
             String(localized: "已选择地区（%lld）"),
             selected.count
         )
-    }
-
-    private var translationModePopover: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("偏好翻译模式")
-                .font(.headline)
-                .foregroundStyle(translationModeTextColor)
-
-            Divider()
-
-            ViewThatFits(in: .vertical) {
-                translationModeDescription
-                    .fixedSize(horizontal: false, vertical: true)
-
-                ScrollView {
-                    translationModeDescription
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .scrollIndicators(.visible)
-                .frame(maxHeight: 420)
-            }
-        }
-        .frame(
-            idealWidth: 360,
-            maxWidth: 420,
-            alignment: .leading
-        )
-        .padding()
-        .presentationSizing(.fitted)
-    }
-
-    private var translationModeDescription: some View {
-        Text("“设备端模型”模式：在简介旁边显示翻译按钮，使用Apple离线翻译模型进行翻译；\n“开源项目（获取）”模式：从GitHub或PaperVN服务器获取翻译，并替换原简介文本；\n“开源项目（离线）”模式：先下载完整翻译文件，再替换原简介文本。\n尚未完成翻译的简介依然使用设备端模型自动翻译，你也可以轻点简介旁的按钮提交自己的翻译。")
-            .font(.callout)
-            .foregroundStyle(translationModeTextColor)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .textSelection(.enabled)
-    }
-
-    private var translationModeTextColor: Color {
-        colorScheme == .dark ? .white : .black
-    }
-
-    private func normalizeTitleLanguageSettings(preferred: 标题语言) {
-        if preferred == .original || fallbackTitleLang == preferred {
-            fallbackTitleLang = .original
-        }
-
-        if subTitleLang != .none,
-           subTitleLang.对应的标题语言 == preferred {
-            subTitleLang = .none
-        }
     }
 }
 
@@ -1650,7 +1395,7 @@ struct 网络设置: View {
             Section {
                 Toggle(isOn: nextMoeToggleBinding) {
                     HStack {
-                        Text("通过鲲Galgame获取内容")
+                        Text("鲲Galgame内容来源")
                         Spacer()
                         Button {
                             showsNextMoeInfoPopover = true
@@ -1847,13 +1592,14 @@ struct 资料库设置: View {
     @Binding var isPresented: Bool
     var showsDismissButton: Bool = true
 
-    @AppStorage("autoFillStartDate") private var autoFillStartDate = true
-    @AppStorage("autoFillFinishDate") private var autoFillFinishDate = true
-    @AppStorage("librarySeparatesUnreleased") private var separatesUnreleased = false
-    @AppStorage(评论数据来源.设置键)
-    private var commentSource = 评论数据来源.combined.rawValue
+    @AppStorage(App设置键.autoFillStartDate) private var autoFillStartDate = true
+    @AppStorage(App设置键.autoFillFinishDate) private var autoFillFinishDate = true
+    @AppStorage(App设置键.librarySeparatesUnreleased) private var separatesUnreleased = false
     @AppStorage(PaperVNSync中心.启用设置键)
     private var paperVNSyncEnabled = PaperVNSync中心.默认启用
+    @AppStorage(赛博仓鼠模式.启用键) private var cyberHamsterEnabled = false
+    @AppStorage(特别篇合并显示.启用键) private var mergesSpecials = false
+    @ObservedObject private var paperAccount = PaperAccount账户.shared
     @EnvironmentObject private var auth: 用户登录
     @EnvironmentObject private var bangumiAccount: Bangumi账户
 
@@ -1899,11 +1645,16 @@ struct 资料库设置: View {
                 } label: {
                     Text("列表信息")
                 }
-                Toggle("分开显示未发行或未播出的作品", isOn: $separatesUnreleased)
+                Toggle(isOn: $separatesUnreleased) {
+                    Text("未发行或未播出作品的单独显示")
+                    Text("在“计划游玩/观看/阅读”中，将未发行或未播出的作品与其他作品分开，显示在列表底部。")
+                }
+                Toggle(isOn: $mergesSpecials) {
+                    Text("特别篇与正篇合并显示")
+                    Text("将特别篇、OVA和总集篇显示在所属作品中。它们在各平台上仍分别同步。")
+                }
             } header: {
                 Text("外观")
-            } footer: {
-                Text("在“计划游玩/观看/阅读”中，将未发行或未播出的作品与其他作品分开，显示在列表底部。")
             }
 
             Section {
@@ -1914,29 +1665,43 @@ struct 资料库设置: View {
                 }
 
                 NavigationLink {
-                    简介来源设置页面()
+                    评论来源设置页面()
                 } label: {
-                    Text("简介")
+                    Text("评论")
                 }
 
-                Picker("评论", selection: $commentSource) {
-                    ForEach(评论数据来源.allCases) { source in
-                        Text(source.title).tag(source.rawValue)
-                    }
+                NavigationLink {
+                    封面来源设置页面()
+                } label: {
+                    Text("封面")
                 }
             } header: {
                 Text("数据来源")
             }
 
             Section {
-                Toggle("自动填充“开始日期”", isOn: $autoFillStartDate)
-                Toggle("自动填充“结束日期”", isOn: $autoFillFinishDate)
+                Toggle("开始日期自动填充", isOn: $autoFillStartDate)
+                Toggle("结束日期自动填充", isOn: $autoFillFinishDate)
             } header: {
                 Text("填充日期")
             } footer: {
                 Text("更改状态时自动填写开始或结束日期。")
             }
 
+            Section {
+                // 记录保存在 Paper账户中：没有登录时显示为关闭，原来的选择留着，登录后恢复
+                Toggle("赛博仓鼠模式", isOn: Binding(
+                    get: { cyberHamsterEnabled && paperAccount.isLoggedIn },
+                    set: { cyberHamsterEnabled = $0 }
+                ))
+                .disabled(!paperAccount.isLoggedIn)
+            } footer: {
+                if paperAccount.isLoggedIn {
+                    Text("在资料库中记录已下载的动画。")
+                } else {
+                    Text("在资料库中记录已下载的动画。若要使用，请先登录Paper账户。")
+                }
+            }
         }
         .平台分组列表样式()
         .navigationTitle("资料库")
@@ -2091,23 +1856,22 @@ private struct 评分来源类型页面: View {
 }
 
 /// 动画、漫画与轻小说的简介来自哪个平台。
-struct 简介来源设置页面: View {
-    private let 类型: [作品类型] = [.anime, .manga, .lightNovel]
-
+/// 动画、漫画与轻小说的封面来源，按类型分别选择（视觉小说的封面只来自 VNDB）。
+struct 封面来源设置页面: View {
     var body: some View {
         平台滚动页面 {
-            ForEach(类型) { type in
-                简介来源设置分组(type: type, showsFooter: type == 类型.last)
+            ForEach(封面来源.可选类型) { type in
+                封面来源设置分组(type: type, showsFooter: type == 封面来源.可选类型.last)
             }
         }
         .平台分组列表样式()
-        .navigationTitle("简介")
+        .navigationTitle("封面")
         .平台柔和滚动边缘(for: .top)
         .平台内联导航标题()
     }
 }
 
-private struct 简介来源设置分组: View {
+private struct 封面来源设置分组: View {
     let type: 作品类型
     let showsFooter: Bool
 
@@ -2116,13 +1880,13 @@ private struct 简介来源设置分组: View {
     init(type: 作品类型, showsFooter: Bool) {
         self.type = type
         self.showsFooter = showsFooter
-        _source = AppStorage(wrappedValue: 简介来源.默认值(type).rawValue, 简介来源.设置键(type))
+        _source = AppStorage(wrappedValue: 封面来源.aniList.rawValue, 封面来源.设置键(type))
     }
 
     var body: some View {
         Section {
             Picker(selection: $source) {
-                ForEach(简介来源.可选(type)) { source in
+                ForEach(封面来源.allCases) { source in
                     Text(verbatim: source.title).tag(source.rawValue)
                 }
             } label: {
@@ -2134,9 +1898,42 @@ private struct 简介来源设置分组: View {
             Text(type.localizedTitle)
         } footer: {
             if showsFooter {
-                Text("选中的平台没有简介时，会使用其他平台的简介。TMDB的简介跟随App的语言。")
+                Text("选中的平台没有封面时，会使用其他平台的封面。MyAnimeList的封面分辨率较低，只在其他平台都没有封面时使用。")
             }
         }
+        .onChange(of: source) { _, _ in
+            本地资料库.shared.应用封面设置()
+        }
+    }
+}
+
+/// 评论来源只有视觉小说能选：Steam 上只有视觉小说，动画、漫画与轻小说的评论只来自 Bangumi。
+struct 评论来源设置页面: View {
+    @AppStorage(评论数据来源.设置键)
+    private var commentSource = 评论数据来源.combined.rawValue
+
+    var body: some View {
+        平台滚动页面 {
+            Section {
+                Picker(selection: $commentSource) {
+                    ForEach(评论数据来源.allCases) { source in
+                        Text(verbatim: source.title).tag(source.rawValue)
+                    }
+                } label: {
+                    Text(作品类型.visualNovel.localizedTitle)
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } header: {
+                Text(作品类型.visualNovel.localizedTitle)
+            } footer: {
+                Text("动画、漫画与轻小说的评论来自\(评论数据来源.bangumi.title)。")
+            }
+        }
+        .平台分组列表样式()
+        .navigationTitle("评论")
+        .平台柔和滚动边缘(for: .top)
+        .平台内联导航标题()
     }
 }
 
@@ -2232,52 +2029,9 @@ struct 搜索设置: View {
 
 /// 搜索结果与Today显示哪些作品类型，勾选即可，至少保留一种。
 private struct 显示类型设置页面: View {
-    @AppStorage(作品类型显示设置.键(.anime)) private var animeEnabled = true
-    @AppStorage(作品类型显示设置.键(.manga)) private var mangaEnabled = true
-    @AppStorage(作品类型显示设置.键(.lightNovel)) private var lightNovelEnabled = true
-    @AppStorage(作品类型显示设置.键(.visualNovel)) private var visualNovelEnabled = true
-
-    private func binding(_ type: 作品类型) -> Binding<Bool> {
-        switch type {
-        case .anime: $animeEnabled
-        case .manga: $mangaEnabled
-        case .lightNovel: $lightNovelEnabled
-        case .visualNovel: $visualNovelEnabled
-        }
-    }
-
-    private var enabledCount: Int {
-        [animeEnabled, mangaEnabled, lightNovelEnabled, visualNovelEnabled].filter { $0 }.count
-    }
-
     var body: some View {
         平台滚动页面 {
-            Section {
-                ForEach([作品类型.visualNovel, .anime, .manga, .lightNovel]) { type in
-                    let isOn = binding(type)
-                    Button {
-                        isOn.wrappedValue.toggle()
-                    } label: {
-                        HStack {
-                            Label(type.localizedTitle, systemImage: type.symbolName)
-                                .foregroundStyle(.primary)
-                            Spacer(minLength: 12)
-                            if isOn.wrappedValue {
-                                Image(systemName: "checkmark")
-                                    .fontWeight(.semibold)
-                                    .foregroundStyle(.tint)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    // 至少保留一种类型
-                    .disabled(isOn.wrappedValue && enabledCount == 1)
-                    .accessibilityAddTraits(isOn.wrappedValue ? .isSelected : [])
-                }
-            } footer: {
-                Text("在搜索结果中只显示选中的类型。")
-            }
+            显示类型设置区()
         }
         .平台分组列表样式()
         .navigationTitle("显示类型")
@@ -2481,7 +2235,7 @@ private enum 储存空间删除项目: String, Identifiable {
         case .cache:
             "要删除缓存吗？"
         case .translations:
-            "将偏好翻译模式切换为“开源项目（获取）”"
+            "要删除翻译文件吗？"
         case .recommendationModel:
             "要删除“为你推荐”模型更新吗？"
         case .smartSearchModel:
@@ -2496,7 +2250,7 @@ private enum 储存空间删除项目: String, Identifiable {
         case .cache:
             "删除缓存后，所有内容都将重新加载。通常情况下，缓存会在不必要时自动删除。如果你遇到了异常的缓存占用，请向开发者提交错误报告。"
         case .translations:
-            "“开源项目（离线）”翻译模式依赖此翻译文件。删除后偏好翻译模式将切换为“开源项目（获取）”。"
+            "“开源项目（离线）”翻译模式依赖此翻译文件。删除后翻译模式将切换为“开源项目（获取）”。"
         case .recommendationModel:
             "删除后将恢复使用App内置的“为你推荐”模型。"
         case .smartSearchModel:
@@ -2783,15 +2537,15 @@ struct 内容与安全限制: View {
     /// 设备特例只能在PaperVN网站上登记，见`敏感内容网页设置`。
     @AppStorage(敏感内容网页设置.已开启键)
     private var deviceExceptionEnabled = false
-    @AppStorage("contentFilterEnabled") private var contentFilterEnabled = false
-    @AppStorage("sexualThreshold") private var sexualThreshold: Double = 0.8
-    @AppStorage("violenceThreshold") private var violenceThreshold: Double = 1
-    @AppStorage("filterMode") private var filterMode: 内容过滤模式 = .both
-    @AppStorage("contentRestrictionMethod")
+    @AppStorage(App设置键.contentFilterEnabled) private var contentFilterEnabled = false
+    @AppStorage(App设置键.sexualThreshold) private var sexualThreshold: Double = 0.8
+    @AppStorage(App设置键.violenceThreshold) private var violenceThreshold: Double = 1
+    @AppStorage(App设置键.filterMode) private var filterMode: 内容过滤模式 = .both
+    @AppStorage(App设置键.contentRestrictionMethod)
     private var contentRestrictionMethod: 内容限制方式 = .blurred
-    @AppStorage("spoilerTagBlurLevel") private var spoilerTagBlurLevel = 剧透标签模糊设置.majorOnly.rawValue
-    @AppStorage("blurAverageRating") private var blurAverageRating = false
-    @AppStorage("blurDescription") private var blurDescription = false
+    @AppStorage(App设置键.spoilerTagBlurLevel) private var spoilerTagBlurLevel = 剧透标签模糊设置.majorOnly.rawValue
+    @AppStorage(App设置键.blurAverageRating) private var blurAverageRating = false
+    @AppStorage(App设置键.blurDescription) private var blurDescription = false
     @AppStorage(紧急回避设置.启用键)
     private var emergencyAvoidanceEnabled = false
 
@@ -2799,10 +2553,6 @@ struct 内容与安全限制: View {
         UIDevice.current.userInterfaceIdiom == .pad
             ? String(localized: "翻转iPad以紧急回避")
             : String(localized: "翻转iPhone以紧急回避")
-    }
-
-    private var emergencyAvoidanceDeviceName: String {
-        UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
     }
 
     private var safetySettingsAreLocked: Bool {
@@ -3049,8 +2799,8 @@ struct 内容与安全限制: View {
                         }
                     }
 
-                    Toggle("模糊评分", isOn: $blurAverageRating)
-                    Toggle("模糊视觉小说简介", isOn: $blurDescription)
+                    Toggle("评分模糊处理", isOn: $blurAverageRating)
+                    Toggle("视觉小说简介模糊处理", isOn: $blurDescription)
                 } footer: {
                     Text("在“已游玩”或“抛弃”前模糊可能导致剧透的内容。剧透标签的模糊等级越低，对剧透标签的容忍度越高。")
                 }

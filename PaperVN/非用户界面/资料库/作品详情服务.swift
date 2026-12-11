@@ -4,8 +4,8 @@ import Foundation
 /// 视觉小说继续用 VNDB；这里整合 MyAnimeList（类型、制作、相关作品）、
 /// AniList（封面、角色与声优、制作人员、标签、外部链接）与 Bangumi（中文标题、评分、吐槽）。
 /// 简介和评分按设置从各平台中选择；标签不使用 Bangumi。
-struct 作品详细信息: Sendable {
-    struct 角色: Identifiable, Sendable {
+struct 作品详细信息: Codable, Sendable {
+    struct 角色: Identifiable, Codable, Sendable {
         let id: Int
         let 名字: String
         let 原名: String?
@@ -16,7 +16,7 @@ struct 作品详细信息: Sendable {
         let 声优原名: String?
     }
 
-    struct 相关作品: Identifiable, Sendable {
+    struct 相关作品: Identifiable, Codable, Sendable {
         let kind: MyAnimeList列表项.种类
         let malID: Int
         let 标题: String
@@ -27,7 +27,7 @@ struct 作品详细信息: Sendable {
         var id: String { "\(kind.rawValue):\(malID)" }
     }
 
-    struct 标签: Identifiable, Sendable {
+    struct 标签: Identifiable, Codable, Sendable {
         let 名称: String
         let 是剧透: Bool
         /// AniList 的相关度（0–100）。
@@ -38,7 +38,7 @@ struct 作品详细信息: Sendable {
         var id: String { 名称 }
     }
 
-    struct 人员: Identifiable, Sendable {
+    struct 人员: Identifiable, Codable, Sendable {
         /// 罗马字名与原名，按“制作人员语言”设置显示。
         let 名字: String
         var 原名: String? = nil
@@ -46,13 +46,13 @@ struct 作品详细信息: Sendable {
         var id: String { "\(名字)|\(职责)" }
     }
 
-    struct 简介文本: Sendable {
+    struct 简介文本: Codable, Sendable {
         let 文本: String
         /// 简介的语言（BCP 47），不知道时为空。MAL 与 AniList 是英语，TMDB 跟随界面语言。
         let 语言: String?
     }
 
-    struct 链接: Identifiable, Sendable {
+    struct 链接: Identifiable, Codable, Sendable {
         let 站点: String
         let 地址: String
         var id: String { 地址 }
@@ -103,7 +103,7 @@ struct 作品详细信息: Sendable {
     var TMDB路径: String?
     var TMDB评分: Double?
     var TMDB评分人数: Int?
-    /// 各平台的简介，显示哪一个由“简介”设置决定。
+    /// 各平台的简介，显示哪一个按作品类型和界面语言决定。
     var 各来源简介: [简介来源: 简介文本] = [:]
 
     /// 没有 MAL ID 的作品（只在 AniList、Bangumi 上）malID 为 0。
@@ -121,13 +121,18 @@ struct 作品详细信息: Sendable {
         )
     }
 
-    /// 按“简介”设置选择的简介；选中的平台没有时依次换用其他平台。
-    func 简介(偏好 source: 简介来源) -> 简介文本? {
-        let order = [source] + [.myAnimeList, .aniList, .tmdb, .bangumi].filter { $0 != source }
-        return order.lazy.compactMap { 各来源简介[$0] }.first { !$0.文本.isEmpty }
+    /// 按作品类型与“语言与地区”的简介语言设置选取简介；优先来源没有时依次换用其他平台。
+    func 简介文本信息(
+        目标语言 targetLanguage: String = 简介来源.目标语言(),
+        界面语言 interfaceLanguage: String = 简介来源.界面语言
+    ) -> 简介文本? {
+        简介来源.优先顺序(类型, 目标语言: targetLanguage, 界面语言: interfaceLanguage)
+            .lazy
+            .compactMap { 各来源简介[$0] }
+            .first { !$0.文本.isEmpty }
     }
 
-    var 简介: String? { 简介(偏好: 简介来源.当前(类型))?.文本 }
+    var 简介: String? { 简介文本信息()?.文本 }
 
     /// 各语言的标题，按标题语言设置显示。MAL 的标题是罗马字，日文标题是原名，中文标题来自 Bangumi。
     var 多语言标题: [用户多语言标题] {
@@ -193,12 +198,78 @@ enum 作品详情错误: LocalizedError {
     }
 }
 
+/// 作品详情的内存 + 磁盘缓存：支持详情页在 `init` 阶段同步读取，首帧直接按真实内容排版。
+nonisolated private final class 作品详情缓存存储: @unchecked Sendable {
+    struct 条目: Codable, Sendable {
+        var savedAt: Date
+        var value: 作品详细信息
+        var fetchedAnnict: Bool
+        var tmdbLanguage: String?
+    }
+
+    private let lock = NSLock()
+    private var memory: [String: 条目] = [:]
+    private let diskRoot: URL = {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+            .appending(path: "PaperVN", directoryHint: .isDirectory)
+            .appending(path: "WorkDetails", directoryHint: .isDirectory)
+    }()
+
+    func entry(for key: String) -> 条目? {
+        lock.lock()
+        if let cached = memory[key] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
+        guard let data = try? Data(contentsOf: fileURL(for: key)),
+              let decoded = try? JSONDecoder().decode(条目.self, from: data) else {
+            return nil
+        }
+
+        lock.lock()
+        memory[key] = decoded
+        lock.unlock()
+        return decoded
+    }
+
+    func save(_ entry: 条目, for key: String) {
+        lock.lock()
+        memory[key] = entry
+        lock.unlock()
+
+        guard let data = try? JSONEncoder().encode(entry) else { return }
+        let url = fileURL(for: key)
+        try? FileManager.default.createDirectory(at: diskRoot, withIntermediateDirectories: true)
+        try? data.write(to: url, options: .atomic)
+    }
+
+    private func fileURL(for key: String) -> URL {
+        let safe = key.replacingOccurrences(of: ":", with: "_")
+            .replacingOccurrences(of: "/", with: "_")
+        return diskRoot.appending(path: "\(safe).json")
+    }
+}
+
 /// 获取并缓存作品详情。MAL 与 AniList 并行请求，任意一边成功就能显示。
 actor 作品详情服务 {
     static let shared = 作品详情服务()
 
-    private var cache: [String: (savedAt: Date, value: 作品详细信息)] = [:]
-    private let lifetime: TimeInterval = 60 * 60
+    private let cacheStore = 作品详情缓存存储()
+    private var lifetime: TimeInterval { 缓存策略.当前.visualNovelDetailLifetime }
+
+    nonisolated static func 缓存键(目标: 作品详情目标) -> String {
+        目标.malID > 0
+            ? "\(目标.kind.rawValue):\(目标.malID)"
+            : "\(目标.kind.rawValue):anilist\(目标.aniListID ?? 0):bangumi\(目标.bangumiID ?? 0)"
+    }
+
+    /// 同步读取内存或磁盘里已保存的作品详情（即使已过刷新周期也会先返回，让页面首帧即呈现正确高度，随后再异步刷新）。
+    nonisolated func 已缓存详情(目标: 作品详情目标) -> 作品详细信息? {
+        guard let cached = cacheStore.entry(for: Self.缓存键(目标: 目标)) else { return nil }
+        return Self.按封面设置(cached.value)
+    }
 
     func 详情(
         kind: MyAnimeList列表项.种类,
@@ -207,30 +278,82 @@ actor 作品详情服务 {
         forceRefresh: Bool = false
     ) async throws -> 作品详细信息 {
         let key = "\(kind.rawValue):\(malID)"
-        if !forceRefresh, let cached = cache[key], Date().timeIntervalSince(cached.savedAt) < lifetime {
-            return cached.value
+        let workKey = kind == .anime
+            ? (作品映射.查找(.myAnimeList, 平台ID: String(malID), 类型: .anime)?.键 ?? "mal-anime:\(malID)")
+            : nil
+        let needsAnnict = kind == .anime && 简介来源.是日语()
+        let annictID = needsAnnict ? workKey.flatMap { 作品映射.Annict数字ID($0) } : nil
+        let tmdbPath = kind == .anime && TMDB配置.isConfigured
+            ? (workKey.flatMap(作品映射.TMDB路径) ?? 作品映射.TMDB路径("mal-anime:\(malID)"))
+            : nil
+        let tmdbLanguage = tmdbPath != nil ? 简介来源.TMDB语言() : nil
+        if !forceRefresh, var cached = cacheStore.entry(for: key), Date().timeIntervalSince(cached.savedAt) < lifetime {
+            var updated = false
+            if needsAnnict, !cached.fetchedAnnict {
+                if let synopsis = await Self.fetchAnnictSynopsis(annictID) {
+                    cached.value.各来源简介[.annict] = .init(文本: synopsis, 语言: "ja")
+                }
+                cached.fetchedAnnict = true
+                updated = true
+            }
+            if let tmdbPath, let tmdbLanguage, cached.tmdbLanguage != tmdbLanguage {
+                if let value = await Self.fetchTMDB(tmdbPath, language: tmdbLanguage) {
+                    cached.value.各来源简介.removeValue(forKey: .tmdb)
+                    Self.applyTMDB(value, into: &cached.value)
+                }
+                cached.tmdbLanguage = tmdbLanguage
+                updated = true
+            }
+            if updated { cacheStore.save(cached, for: key) }
+            return Self.按封面设置(cached.value)
         }
+        // 各平台同时读：作品映射里有 Bangumi 条目和 TMDB 条目时不用等 MAL 读完（以前一个接一个读，要好几秒）。
+        // 映射里没有 Bangumi 条目时才要用 MAL 的标题去搜索，只有这一步要等。
+        let mappedBangumi = Self.映射的Bangumi条目(kind: kind, malID: malID)
         async let mal = try? Self.fetchMAL(kind: kind, id: malID, accessToken: accessToken)
         async let anilist = try? Self.fetchAniList(kind: kind, malID: malID)
+        async let mappedSubject = Self.fetchMappedBangumi(mappedBangumi)
+        async let mappedRelated = Self.fetchMappedBangumiRelated(mappedBangumi)
+        async let tmdb = Self.fetchTMDB(tmdbPath, language: tmdbLanguage ?? TMDB配置.语言)
+        async let annictSynopsis = Self.fetchAnnictSynopsis(annictID)
         let (malValue, aniValue) = await (mal, anilist)
         guard malValue != nil || aniValue != nil else { throw 作品详情错误.unavailable }
         var detail = malValue ?? 作品详细信息(kind: kind, malID: malID, 类型: kind == .anime ? .anime : .manga, 标题: "")
         if let aniValue { Self.merge(aniValue, into: &detail) }
-        if let bangumi = try? await Self.matchBangumi(detail) {
+        var bangumi = await mappedSubject
+        var related = await mappedRelated
+        if bangumi == nil, let found = try? await Self.searchBangumi(detail) {
+            bangumi = found
+            related = try? await Self.fetchBangumiRelated(found.id)
+        }
+        if let bangumi {
             detail.bangumiID = bangumi.id
             detail.中文标题 = bangumi.nameCN.flatMap { $0.isEmpty ? nil : $0 }
             detail.Bangumi评分 = bangumi.rating?.score.flatMap { $0 > 0 ? $0 : nil }
             detail.Bangumi评分人数 = bangumi.rating?.total
             detail.Bangumi排名 = bangumi.rating?.rank.flatMap { $0 > 0 ? $0 : nil }
             // 相关作品：用 Bangumi 的关联条目补上原名和中文名（MAL 只有罗马字标题，AniList 也不一定有）
-            if let related = try? await Self.fetchBangumiRelated(bangumi.id) {
-                Self.mergeBangumiRelated(related, into: &detail)
-            }
+            if let related { Self.mergeBangumiRelated(related, into: &detail) }
         }
-        if kind == .anime, TMDB配置.isConfigured, let path = 作品映射.TMDB路径("mal-anime:\(malID)") {
-            await Self.mergeTMDB(path, into: &detail)
+        if let value = await tmdb { Self.applyTMDB(value, into: &detail) }
+        if let synopsis = await annictSynopsis {
+            detail.各来源简介[.annict] = .init(文本: synopsis, 语言: "ja")
         }
-        cache[key] = (.now, detail)
+        cacheStore.save(.init(savedAt: .now, value: detail, fetchedAnnict: needsAnnict, tmdbLanguage: tmdbLanguage), for: key)
+        return Self.按封面设置(detail)
+    }
+
+    /// 按“封面”设置调整封面和相关作品的封面（缓存里存的是调整前的，改了设置马上生效）。
+    private nonisolated static func 按封面设置(_ value: 作品详细信息) -> 作品详细信息 {
+        var detail = value
+        detail.封面 = 作品封面.按设置(
+            detail.封面, malID: detail.malID > 0 ? detail.malID : nil,
+            bangumiID: detail.bangumiID.map(String.init), 类型: detail.类型
+        )
+        for index in detail.相关.indices {
+            let related = detail.相关[index]
+            detail.相关[index].封面 = 作品封面.按设置(related.封面, malID: related.malID, 类型: related.kind == .anime ? .anime : .manga)
+        }
         return detail
     }
 
@@ -243,20 +366,51 @@ actor 作品详情服务 {
         forceRefresh: Bool = false
     ) async throws -> 作品详细信息 {
         let key = "\(kind.rawValue):anilist\(aniListID ?? 0):bangumi\(bangumiID ?? 0)"
-        if !forceRefresh, let cached = cache[key], Date().timeIntervalSince(cached.savedAt) < lifetime {
-            return cached.value
+        let needsAnnict = kind == .anime && 简介来源.是日语()
+        let annictID: Int? = {
+            guard needsAnnict else { return nil }
+            if let aniListID {
+                let workKey = 作品映射.查找(.aniList, 平台ID: String(aniListID), 类型: .anime)?.键 ?? "aniList-anime:\(aniListID)"
+                if let id = 作品映射.Annict数字ID(workKey) { return id }
+            }
+            if let bangumiID,
+               let workKey = 作品映射.查找(.bangumi, 平台ID: String(bangumiID), 类型: .anime)?.键,
+               let id = 作品映射.Annict数字ID(workKey) {
+                return id
+            }
+            return nil
+        }()
+        if !forceRefresh, var cached = cacheStore.entry(for: key), Date().timeIntervalSince(cached.savedAt) < lifetime {
+            if needsAnnict, !cached.fetchedAnnict {
+                if let synopsis = await Self.fetchAnnictSynopsis(annictID) {
+                    cached.value.各来源简介[.annict] = .init(文本: synopsis, 语言: "ja")
+                }
+                cached.fetchedAnnict = true
+                cacheStore.save(cached, for: key)
+            }
+            return Self.按封面设置(cached.value)
         }
         let 分组 = kind == .anime ? "anime" : "manga"
         let 类型: 作品类型 = kind == .anime ? .anime : .manga
+        let bangumi = bangumiID
+            ?? aniListID.flatMap { 作品映射.平台ID("aniList-\(分组):\($0)", 平台: .bangumi, 类型: 类型).flatMap(Int.init) }
+        // AniList、Bangumi 与 Annict 三路并行，避免串行等待
+        async let aniValue: AniList结果? = {
+            guard let aniListID else { return nil }
+            return try? await Self.fetchAniList(kind: kind, id: aniListID)
+        }()
+        async let bangumiSubject: Bangumi完整条目? = {
+            guard let bangumi else { return nil }
+            return try? await Self.fetchBangumiSubject(bangumi, token: bangumiToken)
+        }()
+        async let annictSynopsis = Self.fetchAnnictSynopsis(annictID)
         var detail = 作品详细信息(kind: kind, malID: 0, 类型: 类型, 标题: "")
         var found = false
-        if let aniListID, let value = try? await Self.fetchAniList(kind: kind, id: aniListID) {
+        if let value = await aniValue {
             Self.merge(value, into: &detail)
             found = true
         }
-        let bangumi = bangumiID
-            ?? aniListID.flatMap { 作品映射.平台ID("aniList-\(分组):\($0)", 平台: .bangumi, 类型: 类型).flatMap(Int.init) }
-        if let bangumi, let subject = try? await Self.fetchBangumiSubject(bangumi, token: bangumiToken) {
+        if let subject = await bangumiSubject {
             detail.bangumiID = subject.id
             detail.中文标题 = subject.nameCN.flatMap { $0.isEmpty ? nil : $0 }
             detail.Bangumi评分 = subject.rating?.score.flatMap { $0 > 0 ? $0 : nil }
@@ -276,6 +430,9 @@ actor 作品详情服务 {
                 detail.媒体类型 = subject.platform
                 detail.类型标签 = (subject.tags ?? []).prefix(6).map(\.name)
                 if kind == .manga, subject.platform == "小说" { detail.类型 = .lightNovel }
+            } else if 作品封面.是MAL图片(detail.封面), let image = subject.images?.large ?? subject.images?.common, !image.isEmpty {
+                // MAL 的图片太小，读到 Bangumi 的封面就换掉（AniList 的封面读到后仍以 AniList 为准）
+                detail.封面 = image
             }
             if let url = URL(string: "https://bgm.tv/subject/\(subject.id)"), !detail.外部链接.contains(where: { $0.站点 == "Bangumi" }) {
                 detail.外部链接.append(.init(站点: "Bangumi", 地址: url.absoluteString))
@@ -283,8 +440,11 @@ actor 作品详情服务 {
             found = true
         }
         guard found else { throw 作品详情错误.unavailable }
-        cache[key] = (.now, detail)
-        return detail
+        if let synopsis = await annictSynopsis {
+            detail.各来源简介[.annict] = .init(文本: synopsis, 语言: "ja")
+        }
+        cacheStore.save(.init(savedAt: .now, value: detail, fetchedAnnict: needsAnnict, tmdbLanguage: nil), for: key)
+        return Self.按封面设置(detail)
     }
 
     private struct Bangumi完整条目: Decodable {
@@ -310,43 +470,145 @@ actor 作品详情服务 {
 
     /// Bangumi 不向未登录的请求返回成人条目，登录了 Bangumi 时带上令牌。
     private static func fetchBangumiSubject(_ id: Int, token: String?) async throws -> Bangumi完整条目 {
-        var request = URLRequest(url: URL(string: "https://api.bgm.tv/v0/subjects/\(id)")!, timeoutInterval: 15)
+        var request = URLRequest(url: URL(string: "https://api.bgm.tv/v0/subjects/\(id)")!, timeoutInterval: 10)
         request.setValue("jizpaper/PaperVN (https://papervn.jizpaper.com)", forHTTPHeaderField: "User-Agent")
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw 作品详情错误.unavailable }
+        let (data, response) = try await PaperVNConnect网络设置.发送请求(request, session: .shared)
+        guard response.statusCode == 200 else { throw 作品详情错误.unavailable }
         return try JSONDecoder().decode(Bangumi完整条目.self, from: data)
+    }
+
+    // MARK: Annict
+
+    /// 读取 Annict 作品公开页面的「あらすじ」（无需登录 Annict 账户）。
+    private static func fetchAnnictSynopsis(_ annictID: Int?) async -> String? {
+        guard let annictID, let url = URL(string: "https://annict.com/works/\(annictID)") else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 6)
+        request.setValue("jizpaper/PaperVN (https://papervn.jizpaper.com)", forHTTPHeaderField: "User-Agent")
+        request.setValue("ja,en;q=0.5", forHTTPHeaderField: "Accept-Language")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let html = String(data: data, encoding: .utf8) else { return nil }
+        return 解析Annict简介(html)
+    }
+
+    /// 从 Annict 作品页 HTML 中提取「あらすじ」小节的纯文本。
+    nonisolated static func 解析Annict简介(_ html: String) -> String? {
+        guard let headingRange = html.range(
+            of: #">\s*あらすじ\s*</h2>"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) else { return nil }
+        let afterHeading = html[headingRange.upperBound...]
+        let sectionEnd = afterHeading.range(of: "<h2", options: .caseInsensitive)?.lowerBound ?? html.endIndex
+        let section = String(afterHeading[..<sectionEnd])
+
+        guard let regex = try? NSRegularExpression(
+            pattern: #"<div\b[^>]*class="[^"]*\bc-body__content\b[^"]*"[^>]*>([\s\S]*?)</div>"#,
+            options: [.caseInsensitive]
+        ) else { return nil }
+        let nsSection = section as NSString
+        guard let match = regex.firstMatch(
+            in: section,
+            range: NSRange(location: 0, length: nsSection.length)
+        ), match.numberOfRanges > 1 else { return nil }
+        let raw = nsSection.substring(with: match.range(at: 1))
+
+        var text = raw
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .replacingOccurrences(
+                of: #"[ \t]*\n?[ \t]*<br\s*/?>[ \t]*"#,
+                with: "\n",
+                options: [.regularExpression, .caseInsensitive]
+            )
+            .replacingOccurrences(
+                of: #"</p>\s*<p[^>]*>"#,
+                with: "\n\n",
+                options: [.regularExpression, .caseInsensitive]
+            )
+            .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        text = 解码HTML实体(text)
+            .replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
+    }
+
+    private nonisolated static func 解码HTML实体(_ input: String) -> String {
+        guard input.contains("&") else { return input }
+        var result = input
+        if let numericRegex = try? NSRegularExpression(pattern: #"&#(?:x([0-9a-fA-F]+)|([0-9]+));"#) {
+            let ns = result as NSString
+            let matches = numericRegex.matches(in: result, range: NSRange(location: 0, length: ns.length))
+            for match in matches.reversed() {
+                let codePoint: UInt32?
+                if match.range(at: 1).location != NSNotFound {
+                    codePoint = UInt32(ns.substring(with: match.range(at: 1)), radix: 16)
+                } else if match.range(at: 2).location != NSNotFound {
+                    codePoint = UInt32(ns.substring(with: match.range(at: 2)), radix: 10)
+                } else {
+                    codePoint = nil
+                }
+                if let codePoint, let scalar = UnicodeScalar(codePoint),
+                   let swiftRange = Range(match.range, in: result) {
+                    result.replaceSubrange(swiftRange, with: String(scalar))
+                }
+            }
+        }
+        return result
+            .replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&apos;", with: "'")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&amp;", with: "&")
     }
 
     // MARK: TMDB
 
-    /// TMDB 有各语言的简介，按界面语言读取。
+    /// TMDB 有各语言的简介，按简介偏好语言读取。
     /// 评分只取电影和第一季（TMDB 的剧集评分是整部剧的，不能算作第二季以后的评分）。
-    private static func mergeTMDB(_ path: String, into detail: inout 作品详细信息) async {
+    private struct TMDB数据: Sendable {
+        let path: String
+        let base: String
+        let 语言: String
+        var 简介: String?
+        var 评分: Double?
+        var 评分人数: Int?
+    }
+
+    private static func fetchTMDB(_ path: String?, language languageCode: String) async -> TMDB数据? {
         struct 条目: Decodable { let overview: String?; let vote_average: Double?; let vote_count: Int? }
+        guard let path else { return nil }
         let parts = path.split(separator: "/").map(String.init)
-        guard parts.count >= 2 else { return }
+        guard parts.count >= 2 else { return nil }
         let base = "\(parts[0])/\(parts[1])"
-        let language = [URLQueryItem(name: "language", value: TMDB配置.语言)]
+        let language = [URLQueryItem(name: "language", value: languageCode)]
         let laterSeason = parts.count == 4 && parts[3] != "1"
-        var overview: String?
-        if parts.count == 4, let data = try? await TMDB配置.请求("3/\(path)", query: language),
-           let season = try? JSONDecoder().decode(条目.self, from: data) {
-            overview = season.overview
+        var value = TMDB数据(path: path, base: base, 语言: languageCode)
+        // 季和整部剧同时读
+        async let seasonData = parts.count == 4 ? try? await TMDB配置.请求("3/\(path)", query: language) : nil
+        async let showData = try? await TMDB配置.请求("3/\(base)", query: language)
+        if let data = await seasonData, let season = try? JSONDecoder().decode(条目.self, from: data) {
+            value.简介 = season.overview
         }
-        if let data = try? await TMDB配置.请求("3/\(base)", query: language),
-           let show = try? JSONDecoder().decode(条目.self, from: data) {
-            if !laterSeason, overview?.isEmpty != false { overview = show.overview }
+        if let data = await showData, let show = try? JSONDecoder().decode(条目.self, from: data) {
+            if !laterSeason, value.简介?.isEmpty != false { value.简介 = show.overview }
             if !laterSeason, let score = show.vote_average, score > 0, (show.vote_count ?? 0) > 0 {
-                detail.TMDB评分 = score
-                detail.TMDB评分人数 = show.vote_count
+                value.评分 = score
+                value.评分人数 = show.vote_count
             }
         }
-        detail.TMDB路径 = path
-        if let overview = overview?.trimmingCharacters(in: .whitespacesAndNewlines), !overview.isEmpty {
-            detail.各来源简介[.tmdb] = .init(文本: overview, 语言: TMDB配置.语言)
+        return value
+    }
+
+    private static func applyTMDB(_ value: TMDB数据, into detail: inout 作品详细信息) {
+        detail.TMDB评分 = value.评分 ?? detail.TMDB评分
+        detail.TMDB评分人数 = value.评分人数 ?? detail.TMDB评分人数
+        detail.TMDB路径 = value.path
+        if let overview = value.简介?.trimmingCharacters(in: .whitespacesAndNewlines), !overview.isEmpty {
+            detail.各来源简介[.tmdb] = .init(文本: overview, 语言: value.语言)
         }
-        if let url = URL(string: "https://www.themoviedb.org/\(base)"), !detail.外部链接.contains(where: { $0.站点 == "TMDB" }) {
+        if let url = URL(string: "https://www.themoviedb.org/\(value.base)"), !detail.外部链接.contains(where: { $0.站点 == "TMDB" }) {
             detail.外部链接.append(.init(站点: "TMDB", 地址: url.absoluteString))
         }
     }
@@ -456,7 +718,8 @@ actor 作品详情服务 {
         detail.日文标题 = raw.alternativeTitles?.ja.flatMap { $0.isEmpty ? nil : $0 }
         detail.原名语言 = detail.日文标题 == nil ? nil : (作品映射.原名语言(detail.类型, malID: raw.id) ?? "ja")
         detail.英文标题 = raw.alternativeTitles?.en.flatMap { $0.isEmpty ? nil : $0 }
-        detail.封面 = raw.mainPicture?.large ?? raw.mainPicture?.medium
+        // MAL 的图片太小：换成 Bangumi 的；后面读到 AniList 的封面时再换成 AniList 的
+        detail.封面 = 作品封面.选择([raw.mainPicture?.large, raw.mainPicture?.medium], malID: raw.id, 类型: detail.类型)
         if let synopsis = raw.synopsis, !synopsis.isEmpty {
             detail.各来源简介[.myAnimeList] = .init(文本: synopsis, 语言: "en")
         }
@@ -499,7 +762,7 @@ actor 作品详情服务 {
                 kind: relatedKind,
                 malID: node.id,
                 标题: node.title,
-                封面: node.mainPicture?.medium,
+                封面: 作品封面.选择([node.mainPicture?.large, node.mainPicture?.medium], malID: node.id, 类型: relatedKind == .anime ? .anime : .manga),
                 关系: 关系名称(item.relationType, 原文: item.relationTypeFormatted, 当前种类: kind),
                 多语言标题: 作品多语言标题.生成(
                     原名: native,
@@ -559,10 +822,10 @@ actor 作品详情服务 {
     }
 
     private static func fetchBangumiRelated(_ id: Int) async throws -> [Bangumi关联条目] {
-        var request = URLRequest(url: URL(string: "https://api.bgm.tv/v0/subjects/\(id)/subjects")!, timeoutInterval: 15)
+        var request = URLRequest(url: URL(string: "https://api.bgm.tv/v0/subjects/\(id)/subjects")!, timeoutInterval: 8)
         request.setValue("jizpaper/PaperVN (https://papervn.jizpaper.com)", forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { return [] }
+        let (data, response) = try await PaperVNConnect网络设置.发送请求(request, session: .shared)
+        guard response.statusCode == 200 else { return [] }
         return try JSONDecoder().decode([Bangumi关联条目].self, from: data)
     }
 
@@ -593,41 +856,32 @@ actor 作品详情服务 {
         }
     }
 
-    private struct Bangumi条目详情: Decodable {
-        struct 评分: Decodable { let score: Double?; let total: Int?; let rank: Int? }
-        let id: Int
-        let name: String
-        let nameCN: String?
-        let date: String?
-        let rating: 评分?
-        enum CodingKeys: String, CodingKey { case id, name, date, rating; case nameCN = "name_cn" }
-    }
-
     /// 预装的作品映射中，MAL 作品对应的 Bangumi 主条目。
     private static func 映射的Bangumi条目(kind: MyAnimeList列表项.种类, malID: Int) -> Int? {
         let anime = kind == .anime
         return 作品映射.平台ID("mal-\(anime ? "anime" : "manga"):\(malID)", 平台: .bangumi, 类型: anime ? .anime : .manga).flatMap(Int.init)
     }
 
-    /// 先查预装的作品映射，查不到再按标题搜索（只用于显示详情，不影响同步）。
-    private static func matchBangumi(_ detail: 作品详细信息) async throws -> Bangumi条目? {
-        if let id = Self.映射的Bangumi条目(kind: detail.kind, malID: detail.malID) {
-            var request = URLRequest(url: URL(string: "https://api.bgm.tv/v0/subjects/\(id)")!, timeoutInterval: 15)
-            request.setValue("jizpaper/PaperVN (https://papervn.jizpaper.com)", forHTTPHeaderField: "User-Agent")
-            if let (data, response) = try? await URLSession.shared.data(for: request),
-               (response as? HTTPURLResponse)?.statusCode == 200,
-               let subject = try? JSONDecoder().decode(Bangumi条目.self, from: data) {
-                return subject
-            }
-        }
-        return try await searchBangumi(detail)
+    /// 预装的作品映射里的 Bangumi 条目（只用于显示详情，不影响同步）。读不到时由调用方按标题搜索。
+    private static func fetchMappedBangumi(_ id: Int?) async -> Bangumi条目? {
+        guard let id else { return nil }
+        var request = URLRequest(url: URL(string: "https://api.bgm.tv/v0/subjects/\(id)")!, timeoutInterval: 8)
+        request.setValue("jizpaper/PaperVN (https://papervn.jizpaper.com)", forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await PaperVNConnect网络设置.发送请求(request, session: .shared),
+              response.statusCode == 200 else { return nil }
+        return try? JSONDecoder().decode(Bangumi条目.self, from: data)
+    }
+
+    private static func fetchMappedBangumiRelated(_ id: Int?) async -> [Bangumi关联条目]? {
+        guard let id else { return nil }
+        return try? await fetchBangumiRelated(id)
     }
 
     /// 映射目录上线前的临时匹配：用日文原名搜索，名称完全一致优先，其次是开始日期相同（年月）的条目。
     private static func searchBangumi(_ detail: 作品详细信息) async throws -> Bangumi条目? {
         let keyword = detail.日文标题 ?? detail.标题
         guard !keyword.isEmpty else { return nil }
-        var request = URLRequest(url: URL(string: "https://api.bgm.tv/v0/search/subjects?limit=10")!, timeoutInterval: 15)
+        var request = URLRequest(url: URL(string: "https://api.bgm.tv/v0/search/subjects?limit=10")!, timeoutInterval: 8)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("jizpaper/PaperVN (https://papervn.jizpaper.com)", forHTTPHeaderField: "User-Agent")
@@ -636,8 +890,8 @@ actor 作品详情服务 {
             "keyword": keyword,
             "filter": ["type": [detail.kind == .anime ? 2 : 1]],
         ])
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        let (data, response) = try await PaperVNConnect网络设置.发送请求(request, session: .shared)
+        guard response.statusCode == 200 else { return nil }
         let candidates = try JSONDecoder().decode(Bangumi搜索结果.self, from: data).data
 
         func normalized(_ value: String) -> String {
@@ -796,18 +1050,14 @@ actor 作品详情服务 {
         """
         var variables: [String: Any] = ["type": kind == .anime ? "ANIME" : "MANGA"]
         if let malID { variables["idMal"] = malID } else { variables["id"] = id ?? 0 }
-        let body: [String: Any] = [
-            "query": query,
-            "variables": variables,
-        ]
-        var request = URLRequest(url: URL(string: "https://graphql.anilist.co")!, timeoutInterval: 20)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200,
-              let media = try JSONDecoder().decode(AniList响应.self, from: data).data?.Media else {
+        let data = try await 平台账户工具.graphQL(
+            endpoint: AniListOAuth配置.endpoint,
+            platform: "AniList",
+            accessToken: nil,
+            query: query,
+            variables: variables
+        )
+        guard let media = try JSONDecoder().decode(AniList响应.self, from: data).data?.Media else {
             throw 作品详情错误.unavailable
         }
         var result = AniList结果(

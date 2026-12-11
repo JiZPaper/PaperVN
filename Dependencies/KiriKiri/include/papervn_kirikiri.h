@@ -3,11 +3,16 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
+/* krkr2 引擎本体目前只有 iOS 版；macOS 版的 KiriKiriCore 只有后面的 Ogg Vorbis 和影片解码。 */
+#if !defined(__APPLE__) || TARGET_OS_IPHONE
 /* 游戏调用 System.terminate 等结束时。code 是退出码。 */
 typedef void (*papervn_kirikiri_exit_callback)(void *user_data, int32_t code);
 /* 游戏弹出提示框（kind 0）或输入框（kind 1）。回答用 papervn_kirikiri_answer_dialog。 */
@@ -40,6 +45,7 @@ void papervn_kirikiri_stop(void);
 /* 当前运行代次，用来阻止旧页面的延迟卸载影响下一部游戏。 */
 uint64_t papervn_kirikiri_session_id(void);
 void papervn_kirikiri_stop_session(uint64_t session_id);
+#endif
 
 /* Ogg Vorbis 解码（用 krkr2 带的 libvorbisfile，其他引擎也能用）。data 在 close 之前都要有效。 */
 typedef struct papervn_ogg papervn_ogg;

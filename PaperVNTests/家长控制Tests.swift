@@ -412,6 +412,26 @@ struct 家长控制Tests {
         ))
     }
 
+    @Test
+    func 视觉小说截屏在关闭安全限制后不再模糊() {
+        #expect(!内容安全限制判定.视觉小说截屏需要限制(
+            sexual: 2,
+            violence: 2,
+            enabled: false,
+            sexualThreshold: 0,
+            violenceThreshold: 0,
+            mode: .both
+        ))
+        #expect(内容安全限制判定.视觉小说截屏需要限制(
+            sexual: 2,
+            violence: 0,
+            enabled: true,
+            sexualThreshold: 0.8,
+            violenceThreshold: 1,
+            mode: .both
+        ))
+    }
+
     private func makeDefaults() throws -> (UserDefaults, String) {
         let suiteName = "PaperVNTests.ParentalControls.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))

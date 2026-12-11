@@ -1,7 +1,7 @@
 import Foundation
 
 /// 作品标题、别名和角色名的模糊匹配。规范化、片段和读音规则必须和生成模型时的完全一致，否则模型在 App 里会失效。
-nonisolated struct 智能搜索名称索引: @unchecked Sendable {
+public nonisolated struct 智能搜索名称索引: @unchecked Sendable {
     nonisolated struct 匹配特征: Sendable {
         var f: Float = 0
         var 查询覆盖: Float = 0
@@ -63,10 +63,8 @@ nonisolated struct 智能搜索名称索引: @unchecked Sendable {
     private let 查询单字最多汉字数: Int
     private let 名称标记: UnsafeBufferPointer<UInt8>
 
-    // 读音（见 `读音(_:)`）
-    /// 键：一个字或两个字（第一个字 << 21 | 第二个字，一个字时第二个是 `未知片段`）；值：小写拉丁字母。
-    private let 读音表: [UInt64: [UInt8]]
-    private let 读音规则: [([UInt8], [UInt8])]
+    // 读音（见 `智能搜索读音转换`，构建索引时用的是同一个）
+    private let 读音转换: 智能搜索读音转换
     private let 读音名称权重: UnsafeBufferPointer<Float>
     private let 读音片段键: UnsafeBufferPointer<UInt32>
     private let 读音片段起点: UnsafeBufferPointer<UInt32>
@@ -74,11 +72,10 @@ nonisolated struct 智能搜索名称索引: @unchecked Sendable {
     private let 读音idf: UnsafeBufferPointer<Float>
     private let 读音最大idf: Float
     private let 读音最短查询: Int
-    private static let 读音最长 = 40
 
     var 名称数量: Int { 名称权重.count }
 
-    init(文件: 智能搜索模型文件) throws {
+    public init(文件: 智能搜索模型文件) throws {
         let 映射 = try JSONSerialization.jsonObject(
             with: try 文件.数据段("latinFold")
         ) as? [String: String] ?? [:]
@@ -102,19 +99,7 @@ nonisolated struct 智能搜索名称索引: @unchecked Sendable {
         查询单字最多汉字数 = 文件.头.queryUnigramMaxHan
         名称标记 = try 文件.数组段("names/flags", 类型: UInt8.self)
 
-        struct 读音格式: Decodable {
-            let map: [String: String]
-            let rules: [[String]]
-        }
-        let 读音 = try JSONDecoder().decode(读音格式.self, from: try 文件.数据段("phonetic"))
-        var 表: [UInt64: [UInt8]] = [:]
-        for (键, 值) in 读音.map {
-            let 字 = Array(键.unicodeScalars)
-            guard (1...2).contains(字.count) else { continue }
-            表[Self.读音键(字[0], 字.count == 2 ? 字[1] : nil)] = Array(值.utf8)
-        }
-        读音表 = 表
-        读音规则 = 读音.rules.compactMap { $0.count == 2 ? (Array($0[0].utf8), Array($0[1].utf8)) : nil }
+        读音转换 = try 智能搜索读音转换(数据: try 文件.数据段("phonetic"))
         读音名称权重 = try 文件.数组段("names/phoneticWeights", 类型: Float.self)
         读音片段键 = try 文件.数组段("phoneticGrams/keys", 类型: UInt32.self)
         读音片段起点 = try 文件.数组段("phoneticGrams/starts", 类型: UInt32.self)
@@ -140,7 +125,7 @@ nonisolated struct 智能搜索名称索引: @unchecked Sendable {
         Self.规范化(文本, 变音映射: 变音映射)
     }
 
-    static func 规范化(
+    public static func 规范化(
         _ 文本: String,
         变音映射: [Unicode.Scalar: [Unicode.Scalar]]
     ) -> [Unicode.Scalar] {
@@ -212,7 +197,7 @@ nonisolated struct 智能搜索名称索引: @unchecked Sendable {
         (0x3400...0x9FFF).contains(字.value)
     }
 
-    static func 是中日文(_ 字: Unicode.Scalar) -> Bool {
+    public static func 是中日文(_ 字: Unicode.Scalar) -> Bool {
         (0x3040...0x30FF).contains(字.value)
             || (0x3400...0x9FFF).contains(字.value)
             || (0xAC00...0xD7A3).contains(字.value)
@@ -236,80 +221,9 @@ nonisolated struct 智能搜索名称索引: @unchecked Sendable {
 
     // MARK: 读音
 
-    private static func 读音键(_ 第一: Unicode.Scalar, _ 第二: Unicode.Scalar?) -> UInt64 {
-        UInt64(第一.value) << 21 | (第二.map { UInt64($0.value) } ?? 未知片段)
-    }
-
-    /// 规范化后的文本 → 读音（小写拉丁字母和数字），与 `名称.读音` 一致：
-    /// 读音表里的键最长两个字、按最长匹配；汉字的拼音原样接上，假名和拉丁字母的部分套用读音规则；
-    /// 表里没有的拉丁字母、数字原样保留，其他字符丢掉；只取前 40 个字。
+    /// 规范化后的文本 → 读音（与 `名称.读音` 一致）。
     func 读音(_ 字: [Unicode.Scalar]) -> [UInt8] {
-        var 结果: [UInt8] = []
-        var 缓冲: [UInt8] = []
-        func 冲刷() {
-            guard !缓冲.isEmpty else { return }
-            var 文本 = 缓冲
-            for (旧, 新) in 读音规则 {
-                文本 = Self.替换(文本, 旧, 新)
-            }
-            结果.append(contentsOf: 文本)
-            缓冲.removeAll()
-        }
-        var i = 0
-        while i < 字.count {
-            if i + 1 < 字.count, let 音 = 读音表[Self.读音键(字[i], 字[i + 1])] {
-                缓冲.append(contentsOf: 音)
-                i += 2
-                continue
-            }
-            let 单字 = 字[i]
-            i += 1
-            if let 音 = 读音表[Self.读音键(单字, nil)] {
-                if Self.是汉字(单字) {
-                    冲刷()
-                    结果.append(contentsOf: 音)
-                } else {
-                    缓冲.append(contentsOf: 音)
-                }
-            } else if 单字.isASCII, 单字.properties.isAlphabetic || ("0"..."9").contains(单字) {
-                缓冲.append(UInt8(单字.value))
-            }
-        }
-        冲刷()
-        return Array(结果.prefix(Self.读音最长))
-    }
-
-    private static func 替换(_ 字: [UInt8], _ 旧: [UInt8], _ 新: [UInt8]) -> [UInt8] {
-        guard !旧.isEmpty, 字.count >= 旧.count else { return 字 }
-        var 结果: [UInt8] = []
-        结果.reserveCapacity(字.count)
-        var i = 0
-        while i < 字.count {
-            if i + 旧.count <= 字.count, 字[i..<(i + 旧.count)].elementsEqual(旧) {
-                结果.append(contentsOf: 新)
-                i += 旧.count
-            } else {
-                结果.append(字[i])
-                i += 1
-            }
-        }
-        return 结果
-    }
-
-    /// 读音的三字片段；不到三个字时整段作为一个片段，空位补 0（与 `名称.读音片段键` 一致）。
-    private static func 读音片段(_ 音: [UInt8]) -> [UInt32] {
-        guard !音.isEmpty else { return [] }
-        guard 音.count >= 3 else {
-            let 补齐 = 音 + [UInt8](repeating: 0, count: 3 - 音.count)
-            return [UInt32(补齐[0]) << 16 | UInt32(补齐[1]) << 8 | UInt32(补齐[2])]
-        }
-        var 已有 = Set<UInt32>()
-        var 结果: [UInt32] = []
-        for i in 0..<(音.count - 2) {
-            let 键 = UInt32(音[i]) << 16 | UInt32(音[i + 1]) << 8 | UInt32(音[i + 2])
-            if 已有.insert(键).inserted { 结果.append(键) }
-        }
-        return 结果
+        读音转换.读音(字)
     }
 
     private static func 片段(_ 字: [Unicode.Scalar], 含单字: Bool = true) -> [UInt64] {
@@ -359,7 +273,7 @@ nonisolated struct 智能搜索名称索引: @unchecked Sendable {
         let 音 = 读音(规范)
         if 音.count >= 读音最短查询 {
             读音重合 = [Float](repeating: 0, count: 名称数量)
-            for 键 in Self.读音片段(音) {
+            for 键 in 智能搜索读音转换.片段(音) {
                 guard let 位置 = 查找读音片段(键) else {
                     读音权重 += 读音最大idf
                     continue

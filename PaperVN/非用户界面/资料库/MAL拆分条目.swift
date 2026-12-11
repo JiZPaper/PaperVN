@@ -6,31 +6,14 @@ import Foundation
 
 /// MAL 上和别的作品共用一个条目的作品：拆开读取、合并写入。
 enum MAL拆分条目 {
-    /// MAL 条目拆成的几部作品：后台审核的拆分优先，其次是预装映射里的。
-    /// 后台拆分里的作品在预装映射里也有时，标题用映射里的（AniList 的原名、罗马字、英文，和详情页一致）。
+    /// MAL 条目拆成的几部作品（后台审核的拆分也直接写在作品映射里）。
     static func 部分(_ malID: Int, 类型 type: 作品类型) -> [作品映射.拆分部分]? {
-        let preset = 作品映射.MAL拆分(malID, 类型: type)
-        guard let calibrated = 作品匹配校准.shared.MAL拆分(malID, 类型: type) else { return preset }
-        return calibrated.map { part in
-            guard let known = preset?.first(where: { $0.键 == part.键 }) else { return part }
-            return 作品映射.拆分部分(
-                键: part.键, 集数: part.集数, 标题: known.标题, 罗马字: known.罗马字, 英文: known.英文, 原名语言: known.原名语言
-            )
-        }
+        作品映射.MAL拆分(malID, 类型: type)
     }
 
     /// 作品在 MAL 上和别的作品共用一个条目时，它的拆分条目 ID（“55357#2”）。
     static func 拆分ID(_ key: String, 类型 type: 作品类型) -> String? {
-        let kind = 作品对应组.分组(type)
-        for split in 作品匹配校准.shared.已拆分的MAL条目 where split.type == kind {
-            if let index = 部分(split.malID, 类型: type)?.firstIndex(where: { $0.键 == key }) {
-                return "\(split.malID)#\(index + 1)"
-            }
-        }
-        // 预装映射里的拆分被后台的拆分取代时不再使用
-        guard let id = 作品映射.MAL拆分ID(key, 类型: type), let malID = 作品映射.MAL拆分条目(id),
-              作品匹配校准.shared.MAL拆分(malID, 类型: type) == nil else { return nil }
-        return id
+        作品映射.MAL拆分ID(key, 类型: type)
     }
 
     /// 把 MAL 的一条记录按集数拆成几部作品的记录。不需要拆分的记录原样返回。
