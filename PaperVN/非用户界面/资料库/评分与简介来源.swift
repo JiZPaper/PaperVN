@@ -102,40 +102,97 @@ nonisolated enum 评分设置 {
     }
 }
 
-/// 动画、漫画与轻小说简介的来源。选中的平台没有简介时，按 MAL、AniList、TMDB 的顺序换用其他平台。
-nonisolated enum 简介来源: String, CaseIterable, Identifiable, Sendable {
-    case myAnimeList
+/// 动画、漫画与轻小说封面的来源（见 `作品封面`）。选中的平台没有封面时换用其他平台；MAL 的封面只在都没有时用。
+nonisolated enum 封面来源: String, CaseIterable, Identifiable, Sendable {
     case aniList
-    case tmdb
-    /// 只在 Bangumi 上有的作品才会用到，设置里不提供。
     case bangumi
 
     var id: Self { self }
 
     var title: String {
         switch self {
-        case .myAnimeList: "MyAnimeList"
         case .aniList: "AniList"
-        case .tmdb: "TMDB"
         case .bangumi: String(localized: "Bangumi番组计划")
         }
     }
 
-    static func 可选(_ type: 作品类型) -> [简介来源] {
-        type == .anime ? [.myAnimeList, .aniList, .tmdb] : [.myAnimeList, .aniList]
+    static let 可选类型: [作品类型] = [.anime, .manga, .lightNovel]
+
+    static func 设置键(_ type: 作品类型) -> String { "coverSource.\(type.rawValue)" }
+
+    /// 默认用 AniList：放送表、为你推荐也是 AniList 的封面。
+    static func 当前(_ type: 作品类型, defaults: UserDefaults = .standard) -> 封面来源 {
+        guard type != .visualNovel else { return .aniList }
+        return defaults.string(forKey: 设置键(type)).flatMap(封面来源.init(rawValue:)) ?? .aniList
+    }
+}
+
+/// 动画、漫画与轻小说简介的来源（按作品类型与“语言与地区”的简介语言设置自动选择，不在设置里提供切换）。
+nonisolated enum 简介来源: String, Codable, CaseIterable, Identifiable, Sendable {
+    case annict
+    case myAnimeList
+    case aniList
+    case tmdb
+    /// 只在 Bangumi 上有的作品才会用到。
+    case bangumi
+
+    var id: Self { self }
+
+    /// “语言与地区”里的简介偏好语言设置键（与 `@AppStorage(App设置键.descriptionTranslationLanguage)` 一致）。
+    static let 简介语言设置键 = "descriptionTranslationLanguage"
+
+    /// 当前“语言与地区”里选中的简介偏好语言代码（例如 `ja`、`zh-Hans`、`zh-Hant`、`ko`、`en`）。
+    static func 目标语言(defaults: UserDefaults = .standard) -> String {
+        defaults.string(forKey: 简介语言设置键) ?? "zh-Hans"
     }
 
-    static func 设置键(_ type: 作品类型) -> String { "synopsisSource.\(type.rawValue)" }
-
-    /// 动画默认用 TMDB（有界面语言的简介），漫画和轻小说用 MAL。
-    static func 默认值(_ type: 作品类型) -> 简介来源 {
-        type == .anime ? .tmdb : .myAnimeList
+    /// TMDB API 请求简介时使用的语言代码，跟随简介偏好语言。
+    static func TMDB语言(defaults: UserDefaults = .standard) -> String {
+        switch 目标语言(defaults: defaults).replacingOccurrences(of: "_", with: "-").lowercased() {
+        case "zh-hant", "zh-tw", "zh-hk": "zh-TW"
+        case "zh-hans", "zh-cn", "zh": "zh-CN"
+        case "ja": "ja-JP"
+        case "ko": "ko-KR"
+        case "en": "en-US"
+        default: TMDB配置.语言
+        }
     }
 
-    static func 当前(_ type: 作品类型, defaults: UserDefaults = .standard) -> 简介来源 {
-        defaults.string(forKey: 设置键(type))
-            .flatMap(简介来源.init(rawValue:))
-            .flatMap { 可选(type).contains($0) ? $0 : nil }
-            ?? 默认值(type)
+    /// 当前 App 的界面语言代码（例如 `ja`、`en`、`zh-Hans`）。
+    static var 界面语言: String {
+        Bundle.main.preferredLocalizations.first ?? Locale.preferredLanguages.first ?? "en"
+    }
+
+    static func 是日语(_ language: String = 目标语言()) -> Bool {
+        let code = language.replacingOccurrences(of: "_", with: "-").lowercased()
+        return code == "ja" || code.hasPrefix("ja-")
+    }
+
+    static func 是英语(_ language: String = 界面语言) -> Bool {
+        let code = language.replacingOccurrences(of: "_", with: "-").lowercased()
+        return code == "en" || code.hasPrefix("en-")
+    }
+
+    /// 按作品类型、简介偏好语言与界面语言决定的简介优先顺序：
+    /// - 偏好语言设为日语时，动画优先 Annict，没有简介时回退到 MAL、AniList、TMDB、Bangumi。
+    /// - 偏好语言设为英语，或英语界面且未设为日语时，保持 MAL、AniList 优先。
+    /// - 其他情况动画保持默认 TMDB，漫画与轻小说用 MAL。
+    static func 优先顺序(
+        _ type: 作品类型,
+        目标语言 targetLanguage: String = 目标语言(),
+        界面语言 interfaceLanguage: String = 界面语言
+    ) -> [简介来源] {
+        switch type {
+        case .anime:
+            if 是日语(targetLanguage) {
+                return [.annict, .myAnimeList, .aniList, .tmdb, .bangumi]
+            }
+            if 是英语(targetLanguage) || 是英语(interfaceLanguage) {
+                return [.myAnimeList, .aniList, .tmdb, .bangumi]
+            }
+            return [.tmdb, .myAnimeList, .aniList, .bangumi]
+        case .manga, .lightNovel, .visualNovel:
+            return [.myAnimeList, .aniList, .tmdb, .bangumi]
+        }
     }
 }

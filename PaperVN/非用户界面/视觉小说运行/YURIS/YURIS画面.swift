@@ -224,7 +224,6 @@ nonisolated final class YURIS画面: @unchecked Sendable {
     private var 缓存顺序: [String] = []
     private static let 缓存上限 = 192 * 1024 * 1024
     private var 画布: YURIS图像
-    private var 名称缓存: [[UInt8]: [[UInt8]]] = [:]
     /// 字体缓存
     private var 字体缓存: [String: CTFont] = [:]
     /// MOVIE 播放期间只显示影片，其他图层都看不到

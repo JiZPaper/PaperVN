@@ -77,18 +77,18 @@ struct 更多标签页面: View {
 
     @Environment(\.详情内容限制方式覆盖)
     private var contentRestrictionMethodOverride
-    @AppStorage("contentFilterEnabled") private var contentFilterEnabled = false
-    @AppStorage("filterMode") private var filterMode: 内容过滤模式 = .both
-    @AppStorage("sexualThreshold") private var sexualThreshold: Double = 0.8
-    @AppStorage("contentRestrictionMethod")
+    @AppStorage(App设置键.contentFilterEnabled) private var contentFilterEnabled = false
+    @AppStorage(App设置键.filterMode) private var filterMode: 内容过滤模式 = .both
+    @AppStorage(App设置键.sexualThreshold) private var sexualThreshold: Double = 0.8
+    @AppStorage(App设置键.contentRestrictionMethod)
     private var storedContentRestrictionMethod: 内容限制方式 = .blurred
 
     private var contentRestrictionMethod: 内容限制方式 {
         contentRestrictionMethodOverride ?? storedContentRestrictionMethod
     }
-    @AppStorage("spoilerTagBlurLevel")
+    @AppStorage(App设置键.spoilerTagBlurLevel)
     private var spoilerTagBlurLevel = 剧透标签模糊设置.majorOnly.rawValue
-    @AppStorage("descriptionTranslationLanguage")
+    @AppStorage(App设置键.descriptionTranslationLanguage)
     private var targetLanguage: 简介翻译语言 = .simplifiedChinese
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -433,19 +433,19 @@ struct 更多特征页面: View {
 
     @Environment(\.详情内容限制方式覆盖)
     private var contentRestrictionMethodOverride
-    @AppStorage("contentFilterEnabled")
+    @AppStorage(App设置键.contentFilterEnabled)
     private var contentFilterEnabled = false
-    @AppStorage("filterMode")
+    @AppStorage(App设置键.filterMode)
     private var filterMode: 内容过滤模式 = .both
-    @AppStorage("contentRestrictionMethod")
+    @AppStorage(App设置键.contentRestrictionMethod)
     private var storedContentRestrictionMethod: 内容限制方式 = .blurred
 
     private var contentRestrictionMethod: 内容限制方式 {
         contentRestrictionMethodOverride ?? storedContentRestrictionMethod
     }
-    @AppStorage("spoilerTagBlurLevel")
+    @AppStorage(App设置键.spoilerTagBlurLevel)
     private var spoilerTagBlurLevel = 剧透标签模糊设置.majorOnly.rawValue
-    @AppStorage("descriptionTranslationLanguage")
+    @AppStorage(App设置键.descriptionTranslationLanguage)
     private var targetLanguage: 简介翻译语言 = .simplifiedChinese
 
     @State private var revealedTraitIDs: Set<String> = []

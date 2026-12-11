@@ -1,3 +1,6 @@
+// iOS 的入口。Mac 版不编译这个文件（按 sdk 排除，入口是 Mac界面/PaperVNMacApp.swift）；
+// 整个包进 #if os(iOS)，运行目标选 Mac 时 Xcode 编辑器不会再报“No such module 'UIKit'”。
+#if os(iOS)
 import CoreSpotlight
 import SwiftUI
 import UIKit
@@ -20,8 +23,6 @@ struct PaperVNApp: App {
     @StateObject private var emergencyAvoidance = 紧急回避中心.shared
     @StateObject private var feedbackUpdateNotifier = 反馈更新提醒中心.shared
     @StateObject private var urlRouter = PaperVNURLRouter()
-    @State private var showsDelayedFreeNotice = false
-    @State private var showsWhatsNew = false
     #if DEBUG
     /// 调试用：带 `-FeedbackDiagnosticsSample` 启动参数时直接打开错误报告编辑页，查看诊断信息（不需要登录）。
     @State private var showsFeedbackDiagnosticsSample = false
@@ -40,30 +41,43 @@ struct PaperVNApp: App {
             return
         }
 
+        App生命周期共用.准备启动共用状态()
+        Task.detached(priority: .userInitiated) { await 智能搜索引擎.shared.预热() }
+        #if DEBUG
+        液态玻璃26外观.应用()
+        #endif
+        悬浮Sidebar.应用()
         PaperVN设置迁移.应用沉浸详情透明默认迁移()
         PaperVN设置迁移.清除助手数据()
-        PaperVNConnect自动策略.准备初始状态()
         紧急回避中心.shared.startMonitoring()
-        强制内容安全策略.应用到用户设置()
-        为你推荐设置.移除设备限制()
-        为你推荐设置.清除旧版数据()
-
-        缓存策略.应用URLCache配置()
     }
 
     private var 资料库身份键: String {
-        [
-            String(auth.isRestoringSession), String(auth.isLoggedIn), auth.userID, paperAccount.资料?.id ?? "",
-            String(myAnimeListAccount.isLoggedIn), String(aniListAccount.isLoggedIn), String(annictAccount.isLoggedIn),
-            String(tmdbAccount.isLoggedIn), String(bangumiAccount.isLoggedIn),
-        ].joined(separator: "|")
+        App生命周期共用.资料库身份键(
+            auth: auth,
+            paperAccount: paperAccount,
+            myAnimeList: myAnimeListAccount,
+            aniList: aniListAccount,
+            annict: annictAccount,
+            tmdb: tmdbAccount,
+            bangumi: bangumiAccount
+        )
     }
 
     /// 资料库属于谁：登录了 Paper Account 时是 Paper Account（完全随它同步）；否则是VNDB账户；
     /// 只登录了其他平台时是此设备上的资料库。所有者变化时，资料库跟着搬过去。
     private func 更新资料库所有者() {
-        guard !auth.isRestoringSession else { return }
-        defer { Spotlight索引.shared.资料库所有者已确定() }
+        guard !App生命周期共用.需要等待会话恢复确定资料库所有者(auth: auth, paperAccount: paperAccount) else { return }
+        defer {
+            Spotlight索引.shared.资料库所有者已确定()
+            小组件数据同步.shared.资料库所有者已确定()
+            // 资料库读出来以后先算好搜索用的偏好分数，第一次搜索就不用等（启动时资料库所有者还没确定，
+            // 在那时预热只会读到空资料库，什么也不做）
+            Task {
+                await 本地资料库.shared.等待载入()
+                _ = await 作品推荐中心.shared.偏好分数(编号: ["v17"])
+            }
+        }
         #if DEBUG
         // 模拟器里不登录也能看资料库：换成示例条目
         if ProcessInfo.processInfo.arguments.contains("-LibrarySample") {
@@ -81,22 +95,21 @@ struct PaperVNApp: App {
             return
         }
         #endif
-        let vndb = auth.isLoggedIn && !auth.userID.isEmpty ? auth.userID : nil
-        let others = myAnimeListAccount.isLoggedIn || aniListAccount.isLoggedIn || annictAccount.isLoggedIn
-            || tmdbAccount.isLoggedIn || bangumiAccount.isLoggedIn
-        let owner = paperAccount.资料.map { "pa-\($0.id)" } ?? vndb ?? (others ? 本地资料库.本机所有者 : nil)
-        PaperVNSync中心.shared.VNDB已登录 = vndb != nil
-        let previous = 本地资料库.shared.所有者
-        本地资料库.shared.切换所有者(owner, 迁移来源: [previous, vndb, 本地资料库.本机所有者].compactMap { $0 })
-        if owner != nil, paperAccount.isLoggedIn {
-            Task { await paperAccount.同步资料库() }
-        }
+        App生命周期共用.更新资料库所有者(
+            auth: auth,
+            paperAccount: paperAccount,
+            myAnimeList: myAnimeListAccount,
+            aniList: aniListAccount,
+            annict: annictAccount,
+            tmdb: tmdbAccount,
+            bangumi: bangumiAccount
+        )
     }
 
     var body: some Scene {
         // 在任何页面出现之前把平台账户交给 PaperVN Sync。放在 onAppear 里太晚：
         // 资料库页面会先发起第一次同步，那时 PaperVN Sync 还不知道哪些平台已登录，这次同步就什么都不做。
-        let _ = PaperVNSync中心.shared.连接账户(
+        let _ = App生命周期共用.连接同步账户(
             myAnimeList: myAnimeListAccount,
             aniList: aniListAccount,
             annict: annictAccount,
@@ -104,6 +117,9 @@ struct PaperVNApp: App {
             bangumi: bangumiAccount
         )
         let rootContent = TabBar()
+        .节日主题全局着色()
+        .modifier(同步待处理弹出())
+        .modifier(开屏介绍弹出())
         .environmentObject(premiumStore)
         .environmentObject(auth)
         .environmentObject(kunAccount)
@@ -115,40 +131,6 @@ struct PaperVNApp: App {
         .environmentObject(parentalControls)
         .environmentObject(urlRouter)
         .平台柔和滚动边缘(for: .top)
-        .modifier(同步待处理弹出())
-        .sheet(isPresented: $showsDelayedFreeNotice, onDismiss: {
-            延迟免费说明.标记已读()
-            if 新功能介绍.应显示 {
-                showsWhatsNew = true
-            } else {
-                开屏弹窗状态.shared.进行中 = false
-            }
-        }) {
-            延迟免费说明页面 {
-                showsDelayedFreeNotice = false
-            }
-            .平台近全屏弹窗()
-        }
-        .sheet(isPresented: $showsWhatsNew, onDismiss: {
-            新功能介绍.标记已读()
-            开屏弹窗状态.shared.进行中 = false
-        }) {
-            // 弹窗挂在 environmentObject 外层，里面登录Paper账户等页面要用的对象需要重新注入
-            新功能介绍页面 {
-                showsWhatsNew = false
-            }
-            .environmentObject(premiumStore)
-            .environmentObject(auth)
-            .environmentObject(kunAccount)
-            .environmentObject(bangumiAccount)
-            .environmentObject(myAnimeListAccount)
-            .environmentObject(aniListAccount)
-            .environmentObject(annictAccount)
-            .environmentObject(tmdbAccount)
-            .environmentObject(parentalControls)
-            .environmentObject(urlRouter)
-            .平台近全屏弹窗()
-        }
         #if DEBUG
         .sheet(isPresented: $显示数据维护详情示例) {
             NavigationStack {
@@ -195,9 +177,9 @@ struct PaperVNApp: App {
                     : .discarded
             }
         )
-        .平台根窗口尺寸()
+        // 不限制最小窗口尺寸：窄窗口改用 iPhone 的 Tab 栏（见 TabBar）。也不要给根视图加最小 frame：
+        // 台前调度里根视图被撑得比窗口大时，底部会超出窗口被切掉。
         .onAppear {
-            configureWindowSizeRestrictionsIfNeeded()
             emergencyAvoidance.startMonitoring()
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 300_000_000)
@@ -237,18 +219,6 @@ struct PaperVNApp: App {
                 }
             }
             #endif
-            // 先弹延迟免费说明（只弹一次），关闭后再弹新功能介绍
-            if 延迟免费说明.应显示 || 新功能介绍.应显示 {
-                // 启动时窗口还没准备好，立即呈现会被系统忽略
-                Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(600))
-                    if 延迟免费说明.应显示 {
-                        showsDelayedFreeNotice = true
-                    } else {
-                        showsWhatsNew = true
-                    }
-                }
-            }
         }
         .onOpenURL { url in
             _ = urlRouter.handle(url)
@@ -262,41 +232,9 @@ struct PaperVNApp: App {
         .onChange(of: 资料库身份键, initial: true) { _, _ in
             更新资料库所有者()
         }
-        .onChange(of: auth.userID, initial: true) { _, userID in
-            guard auth.isLoggedIn, !userID.isEmpty else { return }
-            // 已登录 Paper Account 时，把以前用这个VNDB账户提交的反馈、翻译与Today推荐转过去（每个组合只做一次）
-            let token = auth.token
-            Task { await PaperAccount账户.shared.迁移VNDB(token: token) }
-        }
+        .modifier(App静默更新任务修饰器(auth: auth))
         .task {
             await parentalControls.synchronizeFamilyAuthorizationAtLaunch()
-        }
-        .task {
-            await 简介翻译下载状态.shared.checkForUpdate()
-        }
-        .task {
-            await 推荐模型下载状态.shared.checkForUpdate()
-        }
-        .task {
-            await 智能搜索模型下载状态.shared.checkForUpdate()
-        }
-        .task {
-            // 作品映射静默更新：不显示任何界面，下载在后台会话里进行
-            作品映射更新.shared.启动()
-            await 作品映射更新.shared.检查更新()
-        }
-        .task {
-            // 后台设置的作品标题，静默读取
-            await 作品标题覆盖.shared.检查更新()
-        }
-        .task {
-            // 主题曲与 Apple Music 的对应表，静默更新
-            await 主题曲映射更新.shared.检查更新()
-        }
-        .task(id: auth.token + "|" + auth.userID) {
-            if !auth.isLoggedIn && !auth.isRestoringSession {
-                PaperVNSync中心.shared.重置()
-            }
         }
         // 反馈以 Paper Account 识别提交者
         .task(id: paperAccount.资料?.id ?? "") {
@@ -320,38 +258,20 @@ struct PaperVNApp: App {
                 }
             }
             guard phase == .active else { return }
-            // 后台设置的作品标题等不经过资料库的变化，回到前台时补上
-            Spotlight索引.shared.安排同步()
-            Task {
-                await PaperAccount账户.shared.关联设备()
-                await 敏感内容网页设置.同步()
-            }
-            // 回到前台时取回其他设备在 Paper Account 上的资料库更改
-            Task { await paperAccount.同步资料库() }
-            Task {
-                await premiumStore.refreshForActiveScene()
-                if let accountID = paperAccount.资料?.id {
-                    await feedbackUpdateNotifier.refresh(
-                        token: try? await paperAccount.访问令牌(),
-                        userID: accountID
-                    )
+            // 过了一天要往后补一天的生日与播出
+            小组件数据同步.shared.安排同步()
+            App生命周期共用.回到前台共用刷新(
+                paperAccount: paperAccount,
+                premiumStore: premiumStore,
+                afterPremiumRefresh: {
+                    if let accountID = paperAccount.资料?.id {
+                        await feedbackUpdateNotifier.refresh(
+                            token: try? await paperAccount.访问令牌(),
+                            userID: accountID
+                        )
+                    }
                 }
-            }
-            Task {
-                await 简介翻译下载状态.shared.checkForUpdate()
-            }
-            Task {
-                await 推荐模型下载状态.shared.checkForUpdate()
-            }
-            Task {
-                await 作品映射更新.shared.检查更新()
-            }
-            Task {
-                await 作品标题覆盖.shared.检查更新()
-            }
-            Task {
-                await 主题曲映射更新.shared.检查更新()
-            }
+            )
         }
 
         Self.makeWindow(content: rootContent)
@@ -368,14 +288,6 @@ struct PaperVNApp: App {
         WindowGroup(makeContent: {
             content
         })
-    }
-
-    private func configureWindowSizeRestrictionsIfNeeded() {
-        guard UIDevice.current.userInterfaceIdiom == .pad else { return }
-        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
-            scene.sizeRestrictions?.minimumSize =
-                PaperVN窗口布局.iPad最小尺寸
-        }
     }
 
 }
@@ -438,3 +350,4 @@ enum PaperVN设置迁移 {
         defaults.set(true, forKey: 沉浸详情透明默认迁移键)
     }
 }
+#endif

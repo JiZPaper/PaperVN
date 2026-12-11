@@ -7,7 +7,7 @@ struct 作品浏览排序菜单: View {
 
     var body: some View {
         Menu {
-            Picker("排序依据", selection: Binding(
+            Picker("排序方式", selection: Binding(
                 get: { selection.sort },
                 set: { onChange(作品浏览排序选择(sort: $0)) }
             )) {

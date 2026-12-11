@@ -1980,7 +1980,10 @@ dependencies = [
 name = "papervn_siglus"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "game_launcher",
+ "pollster",
+ "raw-window-handle",
  "siglus_assets",
  "siglus_key_recovery",
  "siglus_scene_vm",

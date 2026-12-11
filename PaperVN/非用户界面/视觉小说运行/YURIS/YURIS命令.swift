@@ -138,7 +138,6 @@ nonisolated final class YURIS输入状态: @unchecked Sendable {
     private var 待处理: [(键: Int, 按下: Bool)] = []
     private var 鼠标X = 0, 鼠标Y = 0
     private var 按下的键 = Set<Int>()
-    var 脚本要求退出 = false
 
     func 移动鼠标(x: Int, y: Int) {
         lock.lock(); defer { lock.unlock() }

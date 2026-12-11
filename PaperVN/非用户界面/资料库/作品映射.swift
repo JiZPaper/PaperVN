@@ -10,7 +10,8 @@ import Foundation
 /// - 一部作品在同一个平台上可以有多个条目：主条目之外的是“附属条目”（例如 Bangumi 单独成条目的特别篇、
 ///   Annict 并入正篇的 MAL 特别篇、Bangumi 书籍的单行本）。附属条目在导入时并入作品，不单独成为一部作品，
 ///   也不会被写入。
-/// 映射里没有的条目仍按 MAL ID 对应；对不上的作品可以在同步任务里手动匹配，或由后台校准。
+/// 映射里没有的条目仍按 MAL ID 对应；对不上的作品可以在同步任务里手动匹配。后台审核的对应、拆分、并入都直接写在映射里
+/// （服务器上的映射是唯一来源，见 PaperVN服务/deploy/vps/work-map.mjs），没有单独的校准表。
 nonisolated enum 作品映射 {
     struct 结果: Equatable {
         /// 作品在资料库里的编号，例如“mal-anime:5114”。
@@ -48,6 +49,11 @@ nonisolated enum 作品映射 {
             let series: [Int]?
             /// 平台 → 平台上的 ID → [[作品下标, 集数, 原名, 罗马字, 英文, 原名语言], …]：平台把这几部作品记成一个条目，按集数依次分给它们
             let split: [String: [String: [[JSONValue]]]]?
+            /// 平台 → 作品下标 → 平台上包含它的条目：这部作品在这个平台上没有自己的条目，并在别的条目里
+            /// （例如 Bangumi 把 OVA 算在 TV 版里、TMDB 把 OVA 算在整部剧里）。不写入这个平台，也不算找不到。
+            let folded: [String: [String: String]]?
+            /// [特别篇下标, 正篇下标, …]：特别篇、OVA、总集篇所属的正篇，资料库“与正篇合并显示”时用
+            let specials: [Int]?
         }
         let anime: 分组
         let manga: 分组
@@ -59,6 +65,8 @@ nonisolated enum 作品映射 {
         let visualNovelSharedBangumi: [String: String]?
         /// 对应文件里没有、从 Wikidata 补充的 VNDB → Bangumi 条目
         let visualNovelExtraBangumi: [String: Int]?
+        /// VNDB ID → vndb_id_connector.json 里配错的 Bangumi 条目（同名的另一部作品），详情、导入和推送都不用
+        let visualNovelWrongBangumi: [String: [Int]]?
         /// 类别（anime、manga）→ Bangumi 主条目 → 简体中文名（没有中文名或与原名相同的不列出）
         let chineseTitles: [String: [String: String]]?
     }
@@ -81,7 +89,7 @@ nonisolated enum 作品映射 {
         }
     }
 
-    private struct 表 {
+    fileprivate struct 表 {
         /// “平台|ID” → 结果
         var 条目: [String: 结果] = [:]
         /// 编号 → TMDB 上的季（例如“tv/8853/season/2”）：第二季以后在 TMDB 上没有单独的条目
@@ -102,22 +110,42 @@ nonisolated enum 作品映射 {
         var MAL拆分: [Int: [拆分部分]] = [:]
         /// 编号 → 它在 MAL 上的拆分条目 ID（“55357#2”）
         var MAL拆分ID: [String: String] = [:]
+        /// 平台 → 编号 → 平台上包含这部作品的条目
+        var 并入: [资料库平台: [String: String]] = [:]
+        /// 特别篇的编号 → 正篇的编号
+        var 正篇: [String: String] = [:]
+        /// 正篇的编号 → 特别篇的编号（按映射里的顺序）
+        var 特别篇: [String: [String]] = [:]
     }
 
     private static let 平台顺序: [资料库平台] = [.myAnimeList, .aniList, .annict, .bangumi, .tmdb]
 
-    private struct 视觉小说表 {
+    fileprivate struct 视觉小说表 {
         var 主条目: [String: Int] = [:]
         var 共用条目归属: [Int: String] = [:]
         var 补充条目: [String: Int] = [:]
+        var 错误条目: [String: Set<Int>] = [:]
     }
 
-    private struct 全部表 {
-        var anime = 表()
-        var manga = 表()
-        var visualNovels = 视觉小说表()
+    /// 使用引用类型持有只读映射表，避免每次加锁返回时拷贝/增减 20 余个字典和集合的引用计数。
+    fileprivate final class 全部表: @unchecked Sendable {
+        let anime: 表
+        let manga: 表
+        let visualNovels: 视觉小说表
         /// 映射文件的版本（“构建日期-内容摘要”）。
-        var 版本: String?
+        let 版本: String?
+
+        init(
+            anime: 表 = 表(),
+            manga: 表 = 表(),
+            visualNovels: 视觉小说表 = 视觉小说表(),
+            版本: String? = nil
+        ) {
+            self.anime = anime
+            self.manga = manga
+            self.visualNovels = visualNovels
+            self.版本 = 版本
+        }
     }
 
     /// 读出来的映射。App 内静默下载了新的映射文件时由 `重新载入()` 换掉，见 `作品映射更新`。
@@ -146,6 +174,7 @@ nonisolated enum 作品映射 {
             if let id = Int(bangumi) { visualNovels.共用条目归属[id] = vndb }
         }
         visualNovels.补充条目 = file.visualNovelExtraBangumi ?? [:]
+        visualNovels.错误条目 = (file.visualNovelWrongBangumi ?? [:]).mapValues(Set.init)
         var anime = 读取(file.anime, 种类: "anime")
         var manga = 读取(file.manga, 种类: "manga")
         for (kind, languages) in file.originalLanguage ?? [:] {
@@ -164,7 +193,15 @@ nonisolated enum 作品映射 {
 
     /// 映射文件有几 MB，在后台先读出来，免得第一次查找时卡住主线程。
     static func 预载() async {
+        guard !已读好() else { return }
         await Task.detached(priority: .utility) { _ = 数据.anime.条目.count }.value
+    }
+
+    /// 已经读好时 `预载` 直接返回。正在读（锁被占用）时不在调用方（常在主线程）上等锁，当作还没读好、交给后台等。
+    private static func 已读好() -> Bool {
+        guard 锁.try() else { return false }
+        defer { 锁.unlock() }
+        return 已载入 != nil
     }
 
     /// 换用磁盘上现在的映射文件（下载了新的映射之后）。先在锁外读完，读的期间查找照常用旧的。
@@ -201,6 +238,11 @@ nonisolated enum 作品映射 {
         for (vndb, bangumi) in table.主条目 where bangumi > 0 { entries[bangumi, default: []].append(vndb) }
         for (vndb, bangumi) in table.补充条目 where bangumi > 0 { entries[bangumi, default: []].append(vndb) }
         return (table.共用条目归属, entries)
+    }
+
+    /// vndb_id_connector.json 给这部作品配错的 Bangumi 条目（同名的另一部作品）。
+    static func 视觉小说错误Bangumi条目(_ vndbID: String) -> Set<Int> {
+        数据.visualNovels.错误条目[vndbID.lowercased()] ?? []
     }
 
     /// 对应文件里没有、从 Wikidata 补充的 Bangumi 条目。
@@ -277,6 +319,22 @@ nonisolated enum 作品映射 {
                 table.条目["\(资料库平台.myAnimeList.rawValue)|\(id)"] = 结果(键: part.键, 附属: false)
             }
         }
+        for (name, entries) in group.folded ?? [:] {
+            guard let platform = 资料库平台(rawValue: name) else { continue }
+            for (indexText, owner) in entries {
+                guard let index = Int(indexText), keys.indices.contains(index), !keys[index].isEmpty else { continue }
+                table.并入[platform, default: [:]][keys[index]] = owner
+            }
+        }
+        if let specials = group.specials {
+            for offset in stride(from: 0, to: specials.count - 1, by: 2) {
+                let (index, parent) = (specials[offset], specials[offset + 1])
+                guard keys.indices.contains(index), keys.indices.contains(parent),
+                      !keys[index].isEmpty, !keys[parent].isEmpty, index != parent else { continue }
+                table.正篇[keys[index]] = keys[parent]
+                table.特别篇[keys[parent], default: []].append(keys[index])
+            }
+        }
         for (name, values) in group.attached {
             guard let platform = 资料库平台(rawValue: name) else { continue }
             for offset in stride(from: 0, to: values.count - 1, by: 2) {
@@ -340,6 +398,31 @@ nonisolated enum 作品映射 {
         分组表(for: .anime).TMDB季[key]
     }
 
+    /// 作品在这个平台上没有自己的条目，并在别的条目里（后台审核时定的，例如 Bangumi 把 OVA 算在 TV 版里）：返回包含它的条目。
+    /// 第二季以后的 TMDB 季、Annict 并入正篇的特别篇另见 `TMDB季`、`Annict并入正篇`。
+    static func 并入条目(_ key: String, 平台 platform: 资料库平台, 类型 type: 作品类型) -> String? {
+        分组表(for: type).并入[platform]?[key]
+    }
+
+    /// 已知各平台 ID 的作品在映射里的编号：按 MAL、AniList、Annict、Bangumi、TMDB 的顺序，只看主条目。
+    static func 作品键(已知 known: [资料库平台: String], 类型 type: 作品类型) -> String? {
+        for platform in 平台顺序 {
+            guard let id = known[platform], let mapped = 查找(platform, 平台ID: id, 类型: type), !mapped.附属 else { continue }
+            return mapped.键
+        }
+        return nil
+    }
+
+    /// 特别篇（OVA、总集篇等）所属的正篇。不是特别篇、或者不能确定属于哪部正篇时为 nil。
+    static func 正篇(_ key: String, 类型 type: 作品类型) -> String? {
+        type == .anime ? 分组表(for: type).正篇[key] : nil
+    }
+
+    /// 属于这部正篇的特别篇（按映射里的顺序）。
+    static func 特别篇(_ key: String, 类型 type: 作品类型) -> [String] {
+        type == .anime ? 分组表(for: type).特别篇[key] ?? [] : []
+    }
+
     /// Annict 把这部作品（MAL 的特别篇）并在正篇的话里，Annict 上没有单独的作品。
     static func Annict并入正篇(_ key: String) -> Bool {
         分组表(for: .anime).Annict并入正篇.contains(key)
@@ -360,8 +443,73 @@ nonisolated enum 作品映射 {
         分组表(for: .anime).TMDB路径[key]
     }
 
+    #if DEBUG
+    /// 测试用：换掉之前的映射，结束后用 `测试用还原` 换回去。
+    struct 测试用快照 { fileprivate let 表: 全部表 }
+
+    /// 测试用：在当前的动画映射上加上作品的主条目和并入条目（后台审核时写进映射的那种），返回原来的映射。
+    static func 测试用加入(
+        主条目: [(键: String, ids: [资料库平台: String])] = [],
+        并入: [(键: String, 平台: 资料库平台, 条目: String)] = [],
+        特别篇: [(特别篇: String, 正篇: String)] = [],
+        Annict并入: [String] = []
+    ) -> 测试用快照 {
+        锁.lock()
+        defer { 锁.unlock() }
+        let previous = 已载入 ?? 载入(作品映射存储.当前URL)
+        var anime = previous.anime
+        for (key, ids) in 主条目 {
+            for (platform, id) in ids {
+                anime.条目["\(platform.rawValue)|\(id)"] = 结果(键: key, 附属: false)
+                anime.主条目[key, default: [:]][platform] = id
+            }
+        }
+        for (key, platform, owner) in 并入 { anime.并入[platform, default: [:]][key] = owner }
+        for (special, parent) in 特别篇 {
+            anime.正篇[special] = parent
+            anime.特别篇[parent, default: []].append(special)
+        }
+        anime.Annict并入正篇.formUnion(Annict并入)
+        已载入 = 全部表(
+            anime: anime,
+            manga: previous.manga,
+            visualNovels: previous.visualNovels,
+            版本: previous.版本
+        )
+        return 测试用快照(表: previous)
+    }
+
+    static func 测试用还原(_ snapshot: 测试用快照) {
+        锁.lock()
+        已载入 = snapshot.表
+        锁.unlock()
+    }
+    #endif
+
     /// Annict 的 GraphQL 节点 ID 是“Work-编号”的 Base64。
     static func Annict节点ID(_ annictID: String) -> String {
         Data("Work-\(annictID)".utf8).base64EncodedString()
+    }
+
+    /// 把 Annict 的 GraphQL 节点 ID（“Work-编号”的 Base64）还原为数字编号；本身就是数字时直接返回。
+    static func Annict数字ID(节点 nodeID: String) -> Int? {
+        if let id = Int(nodeID) { return id }
+        guard let data = Data(base64Encoded: nodeID),
+              let text = String(data: data, encoding: .utf8),
+              text.hasPrefix("Work-") else { return nil }
+        return Int(text.dropFirst(5))
+    }
+
+    /// 作品在 Annict 上的数字编号（用于 `https://annict.com/works/<编号>`）。
+    static func Annict数字ID(_ key: String) -> Int? {
+        if let node = 平台ID(key, 平台: .annict, 类型: .anime),
+           let id = Annict数字ID(节点: node) {
+            return id
+        }
+        let prefix = "annict-anime:"
+        if key.hasPrefix(prefix) {
+            return Annict数字ID(节点: String(key.dropFirst(prefix.count)))
+        }
+        return nil
     }
 }

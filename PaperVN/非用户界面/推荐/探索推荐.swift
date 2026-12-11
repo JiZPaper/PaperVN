@@ -45,9 +45,6 @@ struct 探索推荐证据: Codable, Hashable, Sendable {
         case isExploration, hasCharacterData
     }
 
-    var hasCharacterEvidence: Bool {
-        characterScore != nil && !characterTraits.isEmpty
-    }
 }
 
 struct 探索推荐: Codable, Hashable, Identifiable, Sendable {

@@ -67,7 +67,9 @@ nonisolated enum TMDB配置 {
             request.setValue("application/json;charset=utf-8", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
-        let (data, response) = try await PaperVNConnect网络设置.发送请求(request, session: .shared)
+        let (data, response) = try await 资料库同步请求.发送 {
+            try await PaperVNConnect网络设置.发送请求(request, session: .shared)
+        }
         switch response.statusCode {
         case 200...299:
             return data
@@ -368,7 +370,11 @@ final class TMDB账户: ObservableObject {
             guard let item = try? JSONDecoder().decode(结果.条目.self, from: data) else { throw 平台账户错误.invalidResponse("TMDB") }
             return [候选(item, media: String(path.split(separator: "/")[0]))]
         }
-        let data = try await TMDB配置.请求("3/search/multi", query: language + [URLQueryItem(name: "query", value: text)])
+        // TMDB 默认不返回成人条目，成人动画大多只能在这里找到
+        let data = try await TMDB配置.请求("3/search/multi", query: language + [
+            URLQueryItem(name: "query", value: text),
+            URLQueryItem(name: "include_adult", value: "true")
+        ])
         guard let result = try? JSONDecoder().decode(结果.self, from: data) else { throw 平台账户错误.invalidResponse("TMDB") }
         return result.results.compactMap { item in
             guard let media = item.media_type, media == "tv" || media == "movie" else { return nil }

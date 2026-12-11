@@ -1,14 +1,21 @@
 import AuthenticationServices
 import SwiftUI
 
-/// “账户”中的 Paper Account：登录与注销、昵称、Paper Cloud。资料库设置中的“Paper Cloud”也进入此页面。
+/// “账户”中的 Paper Account：登录与注销、昵称、登录方式、Paper Cloud。资料库设置中的“Paper Cloud”也进入此页面。
 struct PaperAccount页面: View {
     @ObservedObject private var account = PaperAccount账户.shared
     @Environment(\.authorizationController) private var authorizationController
+    @Environment(\.webAuthenticationSession) private var webAuthenticationSession
     @State private var errorMessage: String?
     @State private var confirmsDeletion = false
+    /// 删除账户前选择用哪个登录方式验证（连接了多个时）
+    @State private var choosesVerification = false
     @State private var isDeleting = false
     @State private var entersRecoveryKey = false
+    /// 要移除的登录方式；是最后一个时改为删除账户
+    @State private var removingMethod: Paper账户登录方式?
+    @State private var deletesWithLastMethod: Paper账户登录方式?
+    @State private var isUpdatingMethods = false
 
     var body: some View {
         平台滚动页面 {
@@ -24,7 +31,8 @@ struct PaperAccount页面: View {
             if let profile = account.资料 {
                 if account.登录已过期 {
                     Section {
-                        Paper账户登录按钮(errorMessage: $errorMessage)
+                        // 只能用连接着的登录方式回到这个账户
+                        Paper账户登录按钮(errorMessage: $errorMessage, 方式: account.已连接登录方式)
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
                     } header: {
@@ -46,6 +54,8 @@ struct PaperAccount页面: View {
                     Text("")
                 }
 
+                signInMethodsSection
+
                 paperCloudSection
 
                 Section {
@@ -63,7 +73,10 @@ struct PaperAccount页面: View {
                 }
 
                 Section {
-                    Button("删除账户", role: .destructive) { confirmsDeletion = true }
+                    Button("删除账户", role: .destructive) {
+                        deletesWithLastMethod = nil
+                        confirmsDeletion = true
+                    }
                         .disabled(isDeleting)
                 } footer: {
                     Text("抹掉所有使用痕迹并删除Paper账户。此操作无法撤销。")
@@ -89,15 +102,46 @@ struct PaperAccount页面: View {
             if account.isLoggedIn {
                 // 取得其他设备上更改的高级数据保护设置
                 await account.刷新云端资料库()
+                await account.刷新登录方式()
             } else {
                 await account.准备登录()
             }
         }
         .alert("要删除Paper账户吗？", isPresented: $confirmsDeletion) {
             Button("取消", role: .cancel) {}
-            Button("删除账户", role: .destructive) { deleteAccount() }
+            Button("删除账户", role: .destructive) {
+                if let method = deletesWithLastMethod {
+                    deleteAccount(verifyingWith: method)
+                } else if account.已连接登录方式.count > 1 {
+                    choosesVerification = true
+                } else {
+                    deleteAccount(verifyingWith: account.已连接登录方式.first ?? .apple)
+                }
+            }
         } message: {
-            Text("抹掉所有使用痕迹并删除Paper账户。此操作无法撤销。")
+            if deletesWithLastMethod != nil {
+                Text("这是唯一的登录方式。移除后将抹掉所有使用痕迹并删除Paper账户。此操作无法撤销。")
+            } else {
+                Text("抹掉所有使用痕迹并删除Paper账户。此操作无法撤销。")
+            }
+        }
+        .confirmationDialog("验证身份", isPresented: $choosesVerification, titleVisibility: .visible) {
+            ForEach(account.已连接登录方式) { method in
+                Button(method.名称) { deleteAccount(verifyingWith: method) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("选择一个已连接的账户来验证身份。")
+        }
+        .alert(
+            Text("要移除\(removingMethod?.名称 ?? "")吗？"),
+            isPresented: Binding(get: { removingMethod != nil }, set: { if !$0 { removingMethod = nil } }),
+            presenting: removingMethod
+        ) { method in
+            Button("取消", role: .cancel) {}
+            Button("移除", role: .destructive) { removeMethod(method) }
+        } message: { method in
+            Text("移除后，将无法再通过\(method.名称)登录此Paper账户。")
         }
         .sheet(isPresented: $entersRecoveryKey) {
             输入恢复密钥页面()
@@ -119,124 +163,166 @@ struct PaperAccount页面: View {
         } footer: {
             if let error = account.备份错误 {
                 Text(verbatim: error)
+            } else if let progress = account.保护迁移状态 {
+                if progress.pendingSnapshots > 0 || progress.pendingHistoryMonths > 0 {
+                    Text("正在加密旧的云端副本。")
+                } else if !progress.offsiteVerified {
+                    Text("云端副本已加密，正在确认异地备份。")
+                } else {
+                    Text("资料库、更改历史与异地备份已受到端对端加密保护。")
+                }
             } else {
                 Text("将资料库上传到Paper Cloud，并在你的设备之间同步。")
             }
         }
     }
 
-    /// 注销前用 Sign in with Apple 重新验证，服务器核对是同一个 Apple 账户。
-    private func deleteAccount() {
+    /// 登录方式：连接着的每个平台都能登录此账户，可以随时添加或移除，至少留一个。
+    private var signInMethodsSection: some View {
+        Section {
+            ForEach(account.已连接登录方式) { method in
+                LabeledContent {
+                    Button("移除") {
+                        if account.已连接登录方式.count > 1 {
+                            removingMethod = method
+                        } else {
+                            deletesWithLastMethod = method
+                            confirmsDeletion = true
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(isUpdatingMethods || isDeleting)
+                } label: {
+                    Paper账户登录方式标签(方式: method)
+                }
+            }
+            if !account.可添加登录方式.isEmpty {
+                Menu {
+                    ForEach(account.可添加登录方式) { method in
+                        Button {
+                            addMethod(method)
+                        } label: {
+                            Paper账户登录方式标签(方式: method)
+                        }
+                    }
+                } label: {
+                    Text("添加登录方式…")
+                }
+                .disabled(isUpdatingMethods)
+            }
+        } header: {
+            Text("登录方式")
+        } footer: {
+            Text("可以通过任一已连接的账户登录Paper账户。移除最后一个登录方式将删除Paper账户。")
+        }
+    }
+
+    private func addMethod(_ method: Paper账户登录方式) {
+        guard !isUpdatingMethods else { return }
+        isUpdatingMethods = true
+        Task {
+            defer { isUpdatingMethods = false }
+            do {
+                let credential = try await account.取得凭证(
+                    method, authorizationController: authorizationController, webAuthenticationSession: webAuthenticationSession
+                )
+                try await account.添加登录方式(credential)
+            } catch {
+                if !PaperAccount账户.是取消(error) { errorMessage = error.localizedDescription }
+            }
+        }
+    }
+
+    private func removeMethod(_ method: Paper账户登录方式) {
+        guard !isUpdatingMethods else { return }
+        isUpdatingMethods = true
+        Task {
+            defer { isUpdatingMethods = false }
+            do {
+                try await account.移除登录方式(method)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    /// 注销前通过一个连接着的登录方式重新验证，服务器核对它属于此账户。
+    private func deleteAccount(verifyingWith method: Paper账户登录方式) {
+        guard !isDeleting else { return }
         isDeleting = true
         Task {
             defer { isDeleting = false }
             do {
-                let challenge = try await account.新挑战()
-                let request = ASAuthorizationAppleIDProvider().createRequest()
-                request.nonce = PaperAccount账户.nonce(challenge)
-                guard case let .appleID(credential) = try await authorizationController.performRequest(request) else { return }
-                try await account.注销(credential: credential, challenge: challenge)
+                let credential = try await account.取得凭证(
+                    method, authorizationController: authorizationController, webAuthenticationSession: webAuthenticationSession
+                )
+                try await account.注销(credential)
             } catch {
-                if (error as? ASAuthorizationError)?.code != .canceled {
-                    errorMessage = error.localizedDescription
-                }
+                if !PaperAccount账户.是取消(error) { errorMessage = error.localizedDescription }
             }
         }
     }
 }
 
-/// 液态玻璃胶囊按钮：苹果标志与“通过Apple登录”，样式按 Sign in with Apple 的规范用黑色（深色模式白色）。
+/// 登录按钮：胶囊形，不用液态玻璃。“通过Apple登录”按 Sign in with Apple 的规范用黑色（深色模式白色），
+/// Google、GitHub 用普通的带边框按钮配各自的标志。`方式` 为 nil 时显示服务器提供的全部登录方式。
 /// Paper账户页面和新功能介绍共用。
 struct Paper账户登录按钮: View {
     @Binding var errorMessage: String?
+    var 方式: [Paper账户登录方式]? = nil
 
     @ObservedObject private var account = PaperAccount账户.shared
     @EnvironmentObject private var auth: 用户登录
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.authorizationController) private var authorizationController
+    @Environment(\.webAuthenticationSession) private var webAuthenticationSession
 
     var body: some View {
+        VStack(spacing: 12) {
+            ForEach(方式 ?? account.可用登录方式) { method in
+                按钮(method)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func 按钮(_ method: Paper账户登录方式) -> some View {
         let 按钮 = Button {
-            signIn()
+            signIn(method)
         } label: {
-            Label("通过Apple登录", systemImage: "apple.logo")
+            Paper账户登录方式标签(方式: method, 标题: Text(method.登录标题))
                 .font(.headline)
                 .frame(maxWidth: .infinity)
-                .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
+                .foregroundStyle(method != .apple ? Color.primary : colorScheme == .dark ? Color.black : Color.white)
         }
         .buttonBorderShape(.capsule)
         .controlSize(.large)
-        .tint(colorScheme == .dark ? .white : .black)
         .disabled(account.正在登录)
 
-        if #available(iOS 26.0, *) {
-            按钮.buttonStyle(.glassProminent)
+        if method == .apple {
+            按钮.buttonStyle(.borderedProminent).tint(colorScheme == .dark ? .white : .black)
         } else {
-            按钮.buttonStyle(.borderedProminent)
+            按钮.buttonStyle(.bordered).tint(.gray)
         }
     }
 
-    private func signIn() {
+    private func signIn(_ method: Paper账户登录方式) {
+        // 点按时同步占住登录：连点时后面几次直接忽略（登录前要先联网取挑战，按钮来不及变成停用）
+        guard account.开始登录() else { return }
         Task {
             do {
-                if account.登录挑战 == nil { await account.准备登录() }
-                guard let challenge = account.登录挑战 else { throw PaperAccount错误.无效响应 }
-                let request = ASAuthorizationAppleIDProvider().createRequest()
-                request.requestedScopes = [.fullName]
-                request.nonce = PaperAccount账户.nonce(challenge)
-                guard case let .appleID(credential) = try await authorizationController.performRequest(request) else { return }
-                try await account.登录(credential: credential, vndbToken: auth.isLoggedIn ? auth.token : "")
+                try await account.登录(
+                    method,
+                    vndbToken: auth.isLoggedIn ? auth.token : "",
+                    authorizationController: authorizationController,
+                    webAuthenticationSession: webAuthenticationSession
+                )
             } catch {
-                if (error as? ASAuthorizationError)?.code != .canceled {
+                if !PaperAccount账户.是取消(error) {
                     errorMessage = error.localizedDescription
                 }
-                await account.准备登录()
             }
-        }
-    }
-}
-
-/// “高级数据保护”开关：打开时先确认并设置恢复密钥，关闭时先确认，开关在操作完成后才变。
-/// Paper账户页面和新功能介绍共用。
-struct 高级数据保护开关: View {
-    @Binding var errorMessage: String?
-
-    @ObservedObject private var account = PaperAccount账户.shared
-    @State private var confirmsProtection = false
-    @State private var confirmsDisablingProtection = false
-    @State private var protectionSetup: 高级数据保护设置流程.起始页?
-
-    var body: some View {
-        Toggle("高级数据保护", isOn: Binding(
-            get: { account.已开启高级数据保护 },
-            set: { if $0 { confirmsProtection = true } else { confirmsDisablingProtection = true } }
-        ))
-        .disabled(!account.自动备份 && !account.已开启高级数据保护)
-        .alert("为你的数据负责", isPresented: $confirmsProtection) {
-            Button("取消", role: .cancel) {}
-            Button("进一步了解") { protectionSetup = .介绍 }
-            Button("继续") { protectionSetup = .恢复密钥 }
-        } message: {
-            Text("如果你无法访问自己的受信任设备，开发者将没有加密密钥来协助你进行恢复；你需要使用自己的恢复密钥。由于你的大多数Paper Cloud数据将受端对端加密保护，因此PaperVN将引导你设置一个恢复密钥。")
-        }
-        .alert("要关闭高级数据保护吗？", isPresented: $confirmsDisablingProtection) {
-            Button("取消", role: .cancel) {}
-            Button("关闭高级数据保护") { disableProtection() }
-        } message: {
-            Text("你的Paper Cloud数据将不再受端对端加密保护，开发者将能够协助你恢复这些数据。")
-        }
-        .sheet(item: $protectionSetup) { start in
-            高级数据保护设置流程(起点: start)
-        }
-    }
-
-    private func disableProtection() {
-        Task {
-            do {
-                try await account.关闭高级数据保护()
-            } catch {
-                errorMessage = error.localizedDescription
-            }
+            if !account.isLoggedIn || account.登录已过期 { await account.准备登录() }
         }
     }
 }
@@ -280,6 +366,3 @@ private struct PaperAccount昵称页面: View {
     }
 }
 
-extension 高级数据保护设置流程.起始页: Identifiable {
-    var id: Self { self }
-}

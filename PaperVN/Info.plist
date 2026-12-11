@@ -21,6 +21,11 @@
 			</array>
 		</dict>
 	</array>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>KUNOAuthClientID</key>
 	<string>f80456b95e7a5aa2ccfbadad6d727981</string>
 	<key>MALClientID</key>

@@ -1,25 +1,6 @@
 import SwiftUI
 import UIKit
 
-/// 启动时向用户介绍新功能：一页一个功能，每页附带可以直接上手的演示。
-/// 修订号变了才会再显示；只写新增和重新设计的功能，不写问题修复。
-enum 新功能介绍 {
-    static let 修订号 = "2026.11"
-    static let 已读修订号键 = "PaperVN.whatsNew.seenRevision"
-
-    static var 应显示: Bool {
-        guard ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] != "1",
-              !ProcessInfo.processInfo.arguments.contains("-PaperVNSkipWhatsNew") else {
-            return false
-        }
-        return UserDefaults.standard.string(forKey: 已读修订号键) != 修订号
-    }
-
-    static func 标记已读() {
-        UserDefaults.standard.set(修订号, forKey: 已读修订号键)
-    }
-}
-
 enum 新功能页面: Hashable, CaseIterable {
     case Paper账户
     /// 只在用户于“Paper账户”一页登录后出现
@@ -62,178 +43,30 @@ enum 新功能页面: Hashable, CaseIterable {
 struct 新功能介绍页面: View {
     let onFinish: () -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var account = PaperAccount账户.shared
     @State private var 序号 = 0
-    /// 换页方向：向后翻时新页面从右侧进入，返回时从左侧进入。
-    @State private var 向后翻页 = true
     /// 在“Paper账户”一页登录后，下一页介绍高级数据保护。
     @State private var 已在此登录 = false
     private var 页面: [新功能页面] { 新功能页面.当前页面(已在此登录: 已在此登录) }
 
-    private var 是最后一页: Bool { 序号 == 页面.count - 1 }
-
     var body: some View {
-        NavigationStack {
-            ZStack {
-                新功能单页(页面: 页面[序号], 是第一页: 序号 == 0)
-                    .id(页面[序号])
-                    .transition(
-                        reduceMotion
-                            ? .opacity
-                            : .asymmetric(
-                                insertion: .move(edge: 向后翻页 ? .trailing : .leading),
-                                removal: .move(edge: 向后翻页 ? .leading : .trailing)
-                            )
-                    )
-            }
-            .平台柔和滚动边缘(for: .bottom)
-            .平台安全区域栏(edge: .bottom) {
-                VStack(spacing: 14) {
-                    页数指示
-                    继续按钮
-                        .frame(maxWidth: 320)
-                }
-                .padding(.horizontal, 28)
-                .padding(.top, 20)
-                .padding(.bottom, 8)
-            }
-            .navigationBarTitleDisplayMode(.inline)
-            // 第一页没有返回按钮，导航栏也要保持显示，否则文字会比其他页面高
-            .toolbarVisibility(.visible, for: .navigationBar)
-            .toolbar {
-                if 序号 > 0 {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button {
-                            翻页(到: 序号 - 1)
-                        } label: {
-                            Label("上一页", systemImage: "chevron.backward")
-                        }
-                    }
-                }
+        介绍分页(页面: 页面, 序号: $序号, onFinish: onFinish) { page in
+            介绍单页(
+                栏目: page == .Paper账户 ? "PaperVN新功能" : nil,
+                标题: page.标题,
+                副标题: page.副标题,
+                说明: page.说明
+            ) {
+                演示(page)
             }
         }
-        .interactiveDismissDisabled()
         .onChange(of: account.isLoggedIn) { 之前, 现在 in
             if !之前, 现在 { 已在此登录 = true }
         }
     }
 
-    /// 与系统的页面指示器一样：当前页是一个拉长的胶囊，其余是小圆点。
-    private var 页数指示: some View {
-        HStack(spacing: 8) {
-            ForEach(页面.indices, id: \.self) { 位置 in
-                Capsule()
-                    .fill(位置 == 序号 ? Color.primary : Color.secondary.opacity(0.35))
-                    .frame(width: 位置 == 序号 ? 20 : 8, height: 8)
-            }
-        }
-        .animation(.smooth(duration: 0.3), value: 序号)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("第\(序号 + 1)页，共\(页面.count)页"))
-    }
-
     @ViewBuilder
-    private var 继续按钮: some View {
-        let 按钮 = Button {
-            if 是最后一页 {
-                onFinish()
-            } else {
-                翻页(到: 序号 + 1)
-            }
-        } label: {
-            Text(是最后一页 ? "开始使用PaperVN" : "继续")
-                .font(.headline)
-                .frame(maxWidth: .infinity)
-        }
-        .buttonBorderShape(.capsule)
-        .controlSize(.large)
-
-        if #available(iOS 26.0, *) {
-            按钮.buttonStyle(.glassProminent)
-        } else {
-            按钮.buttonStyle(.borderedProminent)
-        }
-    }
-
-    /// 先更新方向，下一帧再换页：被移除的页面会沿用它上一次渲染时的转场，
-    /// 方向和换页放在同一次更新里，返回时旧页面会往错误的方向滑出。
-    private func 翻页(到 目标: Int) {
-        guard 页面.indices.contains(目标), 目标 != 序号 else { return }
-        向后翻页 = 目标 > 序号
-        Task { @MainActor in
-            withAnimation(.smooth(duration: 0.4)) {
-                序号 = 目标
-            }
-        }
-    }
-}
-
-private struct 新功能单页: View {
-    let 页面: 新功能页面
-    let 是第一页: Bool
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                VStack(alignment: .leading, spacing: 6) {
-                    if 是第一页 {
-                        Text("PaperVN新功能")
-                            .font(.headline)
-                            .foregroundStyle(.tint)
-                    }
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(页面.标题)
-                            .foregroundStyle(.primary)
-                        Text(页面.副标题)
-                            .foregroundStyle(.secondary)
-                    }
-                    .font(.largeTitle.bold())
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(.isHeader)
-
-                Text(页面.说明)
-                    .font(.body)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                演示
-                    .padding(.top, 8)
-            }
-            .padding(.horizontal, 28)
-            .padding(.top, 12)
-            .padding(.bottom, 24)
-            .frame(maxWidth: 560, alignment: .leading)
-            .frame(maxWidth: .infinity)
-        }
-        // 内容从页数指示上方开始渐渐淡出，在底栏（页数指示、继续按钮、主屏幕指示器）下面持续变淡直到屏幕底部，
-        // 不会中途突然断开；页数指示处只剩淡淡的内容，不影响辨认。底部安全区域已包含底栏高度
-        .mask {
-            GeometryReader { proxy in
-                VStack(spacing: 0) {
-                    Color.black
-                    LinearGradient(
-                        stops: [
-                            .init(color: .black, location: 0),
-                            .init(color: .black.opacity(0.2), location: 0.25),
-                            .init(color: .black.opacity(0.06), location: 0.55),
-                            .init(color: .clear, location: 1)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .frame(height: proxy.safeAreaInsets.bottom + 24)
-                }
-                .ignoresSafeArea()
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var 演示: some View {
+    private func 演示(_ 页面: 新功能页面) -> some View {
         switch 页面 {
         case .Paper账户: Paper账户演示()
         case .高级数据保护: 高级数据保护演示()
@@ -290,44 +123,6 @@ private struct 演示作品: Identifiable {
         颜色: .blue,
         符号: "water.waves"
     )
-}
-
-private struct 演示封面: View {
-    let 颜色: Color
-    let 符号: String
-    var 图片: String?
-    var 宽度: CGFloat = 54
-
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-
-    var body: some View {
-        let 圆角 = 列表封面布局.圆角(horizontalSizeClass: horizontalSizeClass)
-            * 宽度 / 列表封面布局.宽度
-        let 形状 = RoundedRectangle(cornerRadius: 圆角, style: .continuous)
-        形状
-            .fill(颜色.gradient)
-            .overlay {
-                if let 图片 {
-                    Image(图片)
-                        .resizable()
-                        .scaledToFill()
-                } else {
-                    占位符号
-                }
-            }
-            .frame(
-                width: 宽度,
-                height: 宽度 * 列表封面布局.高度 / 列表封面布局.宽度
-            )
-            .clipShape(形状)
-            .accessibilityHidden(true)
-    }
-
-    private var 占位符号: some View {
-        Image(systemName: 符号)
-            .font(.system(size: 宽度 * 0.38, weight: .semibold))
-            .foregroundStyle(.white.opacity(0.92))
-    }
 }
 
 extension Color {
@@ -499,7 +294,7 @@ private struct 高级数据保护演示: View {
 
 /// 详情页面的标签：按住时的菜单与真实页面相同（标签浏览菜单），选取后换成结果页顶部的标签栏（标签浏览栏）和结果。
 /// 标签只是演示数据，结果只在这几部演示作品里筛选。
-private struct 按标签搜索演示: View {
+struct 按标签搜索演示: View {
     private static let 夏天 = 标签浏览.标签(值: "summer", 名称: String(localized: "夏天"))
     private static let 岛屿 = 标签浏览.标签(值: "island", 名称: String(localized: "岛屿"))
     private static let 海边 = 标签浏览.标签(值: "seaside", 名称: String(localized: "海边"))

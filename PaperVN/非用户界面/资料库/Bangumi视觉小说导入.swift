@@ -8,8 +8,14 @@ extension PaperVNSync中心 {
     /// 已有作品的状态由 Bangumi 推送写过去），也不加回在 PaperVN 或VNDB中删除过的作品（Bangumi 删不掉收藏）。
     /// 导入的作品记为待写入VNDB：登录VNDB时，下一次导入VNDB前会先写进去。
     func 导入Bangumi视觉小说() async {
+        await 资料库同步请求.执行 { await 执行导入Bangumi视觉小说() }
+    }
+
+    private func 执行导入Bangumi视觉小说() async {
         guard Self.已启用, let bangumi, bangumi.isLoggedIn, 资料库平台.bangumi.同步方向 != .无,
               let owner = 本地资料库.shared.所有者 else { return }
+        开始导入Bangumi视觉小说占位()
+        defer { 结束导入Bangumi视觉小说占位() }
         await 本地资料库.shared.等待载入()
         guard 本地资料库.shared.可写入, 本地资料库.shared.所有者 == owner,
               let collections = try? await bangumi.读取游戏收藏() else { return }

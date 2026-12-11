@@ -11,10 +11,10 @@ struct AniList人物详情: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @AppStorage("staffNameLang") private var staffNameLang: 制作人员语言 = .romaji
-    @AppStorage("preferredTitleLang") private var preferredTitleLang: 标题语言 = .original
-    @AppStorage("fallbackTitleLang") private var fallbackTitleLang: 标题语言 = .original
-    @AppStorage("allowUnofficialTitles") private var allowUnofficialTitles = false
+    @AppStorage(App设置键.staffNameLang) private var staffNameLang: 制作人员语言 = .romaji
+    @AppStorage(App设置键.preferredTitleLang) private var preferredTitleLang: 标题语言 = .original
+    @AppStorage(App设置键.fallbackTitleLang) private var fallbackTitleLang: 标题语言 = .original
+    @AppStorage(App设置键.allowUnofficialTitles) private var allowUnofficialTitles = false
     @AppStorage(沉浸详情外观.设置键)
     private var 已存沉浸详情外观: 沉浸详情外观 = .clear
     private var 外观: 沉浸详情外观 { 已存沉浸详情外观.平台生效值 }
@@ -24,13 +24,25 @@ struct AniList人物详情: View {
     @State private var isLoading = false
     @State private var showsDescriptionSheet = false
     @State private var isDescriptionTruncated = false
+    @State private var descriptionPresentationOpacity = 1.0
+    @State private var descriptionPresentationGeneration = 0
     @Namespace private var zoom
 
     // 沉浸外观，与作品详情相同
-    @State private var heroGestureIsActive = false
-    @State private var heroIsExpanded = false
+    /// 封面手势与展开状态只给文字取样逻辑用，不参与界面绘制。
+    /// 放进不被观察的引用里：写成 @State 时，手势开始和越过展开阈值的那一帧会让整页 body 重算，正好卡在触感反馈上。
+    @State private var heroInteraction = 沉浸封面交互记录()
+    private var heroGestureIsActive: Bool {
+        get { heroInteraction.手势进行中 }
+        nonmutating set { heroInteraction.手势进行中 = newValue }
+    }
+    private var heroIsExpanded: Bool {
+        get { heroInteraction.已展开 }
+        nonmutating set { heroInteraction.已展开 = newValue }
+    }
     @State private var viewportSize: CGSize = .zero
     @State private var divisionFrame: CGRect?
+    @State private var 侧边栏 = 沉浸详情侧栏边距()
     @State private var textSamples: [String: 沉浸玻璃文字取样结果] = [:]
     @State private var textSampleURL: URL?
     @State private var textSampleGeometry: 沉浸封面文字取样几何?
@@ -40,8 +52,15 @@ struct AniList人物详情: View {
     @State private var loadedHeroImageURL: URL?
     @State private var loadedHeroImageSize: CGSize?
     @State private var outgoingHeroImage: Image?
+    @State private var outgoingHeroImageURL: URL?
+    @State private var heroImageRevision = 0
     @State private var heroImageTransitionProgress: CGFloat = 1
     @State private var heroImageTransitionGeneration = 0
+
+    init(人物: AniList人物) {
+        self.人物 = 人物
+        _详情 = State(initialValue: AniList人物服务.已缓存详情(人物: 人物))
+    }
 
     private var 名字: String { 详情?.名字 ?? 人物.名字 }
     private var 原名: String? { 详情?.原名 ?? 人物.原名 }
@@ -93,7 +112,7 @@ struct AniList人物详情: View {
                         }
                     }
                     .平台近全屏弹窗(dragIndicator: .visible)
-                    .navigationTransition(.zoom(sourceID: "DescriptionSheet", in: zoom))
+                    .弹窗缩放转场(sourceID: "DescriptionSheet", in: zoom)
                 }
             }
             .onDisappear {
@@ -113,7 +132,34 @@ struct AniList人物详情: View {
             case .制作人员: try await AniList人物服务.制作人员详情(人物.anilistID)
             case .会社: try await AniList人物服务.动画公司详情(人物.anilistID)
             }
-            withAnimation(.easeInOut(duration: 0.2)) { 详情 = value }
+            let previousDescription = 详情?.简介
+            descriptionPresentationGeneration += 1
+            let generation = descriptionPresentationGeneration
+
+            var transaction = Transaction()
+            transaction.animation = nil
+            transaction.disablesAnimations = true
+            var shouldFadeIn = false
+            withTransaction(transaction) {
+                详情 = value
+                if value.简介 != previousDescription, value.简介?.isEmpty == false {
+                    shouldFadeIn = true
+                    if !reduceMotion {
+                        descriptionPresentationOpacity = 0
+                    }
+                } else {
+                    descriptionPresentationOpacity = 1
+                }
+            }
+            if shouldFadeIn, !reduceMotion {
+                Task { @MainActor in
+                    await Task.yield()
+                    guard generation == descriptionPresentationGeneration else { return }
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        descriptionPresentationOpacity = 1
+                    }
+                }
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -151,9 +197,11 @@ struct AniList人物详情: View {
                 loadedImage: loadedHeroImage,
                 loadedImageURL: loadedHeroImageURL,
                 outgoingImage: outgoingHeroImage,
+                outgoingImageURL: outgoingHeroImageURL,
                 aspectRatio: heroSourceAspectRatio,
                 transitionProgress: heroImageTransitionProgress,
                 reduceMotion: reduceMotion,
+                imageRevision: heroImageRevision,
                 onImageLoaded: { url, image, size in
                     activateHeroImage(image, size: size, for: url)
                 },
@@ -194,6 +242,7 @@ struct AniList人物详情: View {
             viewportSize = size
         }
         .沉浸详情折叠区域(读取到: $divisionFrame)
+        .沉浸详情侧边栏(读取到: $侧边栏)
         .scrollIndicators(.hidden)
         .coordinateSpace(name: "ImmersiveDetailScroll")
         .onPreferenceChange(视觉小说沉浸取样框PreferenceKey.self) { frames in
@@ -256,24 +305,27 @@ struct AniList人物详情: View {
         imageURLs: [URL],
         dragContext: 沉浸封面拖动上下文
     ) -> some View {
-        GeometryReader { proxy in
+        let descriptionExtension = heroDescriptionExtension(imageURLs: imageURLs)
+        let transitionProgress = min(max(dragContext.progress, 0), 1)
+        let fadeOverflow: CGFloat = 72
+        let isShowingSkeleton = 详情 == nil && errorMessage == nil
+
+        return GeometryReader { proxy in
             let width = proxy.size.width
             let heroHeight = proxy.size.height
-            let fadeOverflow: CGFloat = 72
             let scrollFrame = proxy.frame(in: .named("ImmersiveDetailScroll"))
             let samplingFrame = proxy.frame(in: .named("ImmersiveDetailSampling"))
             let pullDown = scrollFrame.minY.isFinite ? max(scrollFrame.minY, 0) : 0
-            let descriptionExtension = heroDescriptionExtension(imageURLs: imageURLs)
             let expandedHeroHeight = expandedHeroHeight(
                 width: width,
                 collapsedHeight: heroHeight
             )
-            let transitionProgress = min(max(dragContext.progress, 0), 1)
             let expandedImageTopInset = max(
                 (viewportSize.height - expandedHeroHeight) / 2,
                 0
             )
-            let imageTopInset = expandedImageTopInset * transitionProgress
+            // 展开后封面跟随内容一起下拉，不再固定在顶部
+            let imageTopInset = (expandedImageTopInset + pullDown) * transitionProgress
             let layoutHeroHeight = heroHeight
                 + (expandedHeroHeight - heroHeight) * transitionProgress
             let renderedHeight = layoutHeroHeight
@@ -282,54 +334,83 @@ struct AniList人物详情: View {
                 + (fadeOverflow + descriptionExtension) * (1 - transitionProgress)
             let sampleImageFrame = CGRect(
                 x: samplingFrame.minX,
-                y: samplingFrame.minY - pullDown,
+                y: samplingFrame.minY,
                 width: width,
                 height: heroHeight + fadeOverflow + descriptionExtension
             )
             let primaryInformationStart = heroHeight + 24 - descriptionOverlap + pullDown
             let regularTransitionStart = min(
-                max(primaryInformationStart / renderedHeight, 0),
+                max(primaryInformationStart / max(renderedHeight, 1), 0),
                 1
             )
 
-            ZStack(alignment: .top) {
-                if !imageURLs.isEmpty {
-                    沉浸封面拖动图层(
-                        isExpanded: dragContext.isExpanded,
-                        hasImage: true,
-                        progress: dragContext.progressBinding,
-                        onExpansionChanged: dragContext.onExpansionChanged,
-                        onBounceChanged: dragContext.onBounceChanged,
-                        onGestureActivityChanged: dragContext.onGestureActivityChanged,
-                        onTap: nil
-                    ) { pullProgress in
-                        heroImagePresentation(
-                            extendsThroughDescription: descriptionExtension > 0,
-                            regularTransitionStart: regularTransitionStart,
-                            width: width,
-                            heroHeight: heroHeight,
-                            renderedHeight: renderedHeight,
-                            backgroundHeight: heroHeight + fadeOverflow + descriptionExtension,
-                            imageTopInset: imageTopInset,
-                            minimumRasterHeight: heroHeight
-                                + fadeOverflow
-                                + descriptionExtension
-                                + 160,
-                            pullProgress: pullProgress
-                        )
-                    }
-                } else if 详情 == nil, errorMessage == nil {
-                    ZStack {
-                        Color.secondary.opacity(0.12)
-                        ProgressView()
-                    }
-                    .frame(width: width, height: renderedHeight)
-                } else {
-                    平台内容不可用视图("无图像", systemImage: "photo")
+            let heroKey = 视觉小说沉浸封面层键(
+                hasImage: !imageURLs.isEmpty,
+                isShowingInitialSkeleton: isShowingSkeleton,
+                isExpanded: dragContext.isExpanded,
+                progress: dragContext.progress,
+                isRestricted: false,
+                contentRestrictionMethod: .blurred,
+                revealHeroImage: false,
+                loadedImage: loadedHeroImage,
+                loadedImageURL: loadedHeroImageURL,
+                outgoingImage: outgoingHeroImage,
+                outgoingImageURL: outgoingHeroImageURL,
+                imageRevision: heroImageRevision,
+                imageTransitionProgress: heroImageTransitionProgress,
+                aspectRatio: heroSourceAspectRatio,
+                reduceMotion: reduceMotion,
+                isRegularWidth: horizontalSizeClass == .regular,
+                侧边栏: 侧边栏,
+                width: width,
+                heroHeight: heroHeight,
+                renderedHeight: renderedHeight,
+                descriptionExtension: descriptionExtension,
+                imageTopInset: imageTopInset,
+                regularTransitionStart: regularTransitionStart
+            )
+
+            视觉小说沉浸封面层(key: heroKey) {
+                ZStack(alignment: .top) {
+                    if !imageURLs.isEmpty {
+                        沉浸封面拖动图层(
+                            isExpanded: dragContext.isExpanded,
+                            hasImage: true,
+                            progress: dragContext.progressBinding,
+                            onExpansionChanged: dragContext.onExpansionChanged,
+                            onBounceChanged: dragContext.onBounceChanged,
+                            onGestureActivityChanged: dragContext.onGestureActivityChanged,
+                            onTap: nil
+                        ) { pullProgress in
+                            heroImagePresentation(
+                                extendsThroughDescription: descriptionExtension > 0,
+                                regularTransitionStart: regularTransitionStart,
+                                width: width,
+                                heroHeight: heroHeight,
+                                renderedHeight: renderedHeight,
+                                backgroundHeight: heroHeight + fadeOverflow + descriptionExtension,
+                                imageTopInset: imageTopInset,
+                                minimumRasterHeight: heroHeight
+                                    + fadeOverflow
+                                    + descriptionExtension
+                                    + 160,
+                                pullProgress: pullProgress
+                            )
+                        }
+                    } else if isShowingSkeleton {
+                        ZStack {
+                            Color.secondary.opacity(0.12)
+                            ProgressView()
+                        }
                         .frame(width: width, height: renderedHeight)
+                    } else {
+                        平台内容不可用视图("无图像", systemImage: "photo")
+                            .frame(width: width, height: renderedHeight)
+                    }
                 }
+                .frame(width: width, height: renderedHeight)
             }
-            .frame(width: width, height: renderedHeight)
+            .equatable()
             .offset(y: -pullDown)
             .视觉小说沉浸取样框(["image": sampleImageFrame])
         }
@@ -340,7 +421,8 @@ struct AniList人物详情: View {
         )
         .frame(maxWidth: .infinity)
         .padding(.bottom, heroLayoutExtension(pullProgress: dragContext.progress))
-        .offset(y: -dragContext.bounceOffset)
+        // 展开后封面跟随卡片一起回弹
+        .offset(y: -dragContext.bounceOffset * (1 - min(max(dragContext.progress, 0), 1)))
     }
 
     private func heroImagePresentation(
@@ -355,42 +437,72 @@ struct AniList人物详情: View {
         pullProgress: CGFloat
     ) -> some View {
         let transitionProgress = min(max(pullProgress, 0), 1)
-        let sourceAspectRatio = heroSourceAspectRatio ?? (1 / 0.72)
-        let horizontalInset: CGFloat = horizontalSizeClass == .regular ? 48 : 32
-        let expandedWidth = max(
-            min(width - horizontalInset, heroHeight * sourceAspectRatio),
-            1
-        )
-        let expandedHeight = max(expandedWidth / sourceAspectRatio, 1)
-        let imageWidth = width + (expandedWidth - width) * transitionProgress
+        let expandedSize = expandedHeroSize(width: width, collapsedHeight: heroHeight)
+        let imageWidth = width + (expandedSize.width - width) * transitionProgress
         let presentationHeight = backgroundHeight
-            + (expandedHeight - backgroundHeight) * transitionProgress
+            + (expandedSize.height - backgroundHeight) * transitionProgress
         let cornerRadius = 28 * transitionProgress
 
-        return rasterizedHeroImage(
-            extendsThroughDescription: extendsThroughDescription,
-            regularTransitionStart: regularTransitionStart,
-            revealProgress: transitionProgress,
-            width: imageWidth,
-            renderedHeight: presentationHeight,
-            minimumRasterHeight: minimumRasterHeight
+        return 沉浸封面绘制.渲染(
+            heroImage,
+            宽度: imageWidth,
+            高度: presentationHeight,
+            最小画布高度: minimumRasterHeight,
+            画布宽度: width,
+            最大高度: max(backgroundHeight, expandedSize.height),
+            渐变: 沉浸封面绘制.渐变(
+                延伸到信息区: extendsThroughDescription,
+                常规宽度: horizontalSizeClass == .regular,
+                常规过渡起点: regularTransitionStart,
+                有侧边栏: 侧边栏.存在
+            ),
+            展开进度: transitionProgress
         )
         .平台背景延伸效果()
         .frame(width: imageWidth, height: presentationHeight)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .frame(maxWidth: .infinity, alignment: .top)
-        .offset(y: imageTopInset)
+        .offset(x: 侧边栏.居中偏移 * transitionProgress, y: imageTopInset)
         .frame(width: width, height: renderedHeight, alignment: .top)
     }
 
-    private func expandedHeroHeight(width: CGFloat, collapsedHeight: CGFloat) -> CGFloat {
-        let sourceAspectRatio = heroSourceAspectRatio ?? (1 / 0.72)
-        let horizontalInset: CGFloat = horizontalSizeClass == .regular ? 48 : 32
-        let expandedWidth = max(
-            min(width - horizontalInset, collapsedHeight * sourceAspectRatio),
-            1
+    private func expandedHeroSize(width: CGFloat, collapsedHeight: CGFloat) -> CGSize {
+        沉浸封面绘制.展开尺寸(
+            宽度: width,
+            收起高度: collapsedHeight,
+            宽高比: heroSourceAspectRatio,
+            常规宽度: horizontalSizeClass == .regular,
+            侧栏宽度: 侧边栏.宽度
         )
-        return max(expandedWidth / sourceAspectRatio, 1)
+    }
+
+    private func expandedHeroHeight(width: CGFloat, collapsedHeight: CGFloat) -> CGFloat {
+        expandedHeroSize(width: width, collapsedHeight: collapsedHeight).height
+    }
+
+    private var heroImage: 沉浸封面绘制.图片 {
+        let currentSource = loadedHeroImage != nil
+            ? loadedHeroImageURL.flatMap {
+                CachedAsyncImage.cachedHeroPlatformImage(for: $0, superResolution: true)
+            }
+            : nil
+        let outgoingSource = outgoingHeroImage != nil
+            ? outgoingHeroImageURL.flatMap {
+                CachedAsyncImage.cachedHeroPlatformImage(for: $0, superResolution: true)
+            }
+            : nil
+        return 沉浸封面绘制.图片(
+            当前: loadedHeroImage,
+            淡出: outgoingHeroImage,
+            淡入进度: heroImageTransitionProgress,
+            宽高比: heroSourceAspectRatio,
+            减弱动态效果: reduceMotion,
+            常规宽度: horizontalSizeClass == .regular,
+            当前源图: currentSource?.image.cgImage,
+            当前键: currentSource?.key,
+            淡出源图: outgoingSource?.image.cgImage,
+            淡出键: outgoingSource?.key
+        )
     }
 
     private func heroLayoutExtension(pullProgress: CGFloat) -> CGFloat {
@@ -398,121 +510,12 @@ struct AniList人物详情: View {
         guard width > 0, viewportSize.height > 0 else { return 0 }
         let transitionProgress = min(max(pullProgress, 0), 1)
         let collapsedHeight = horizontalSizeClass == .regular ? CGFloat(420) : width * 0.72
-        let expandedHeight = expandedHeroHeight(width: width, collapsedHeight: collapsedHeight)
+        // 封面层横向铺进侧栏，按封面层的实际宽高计算展开尺寸；卡片位置仍按内容宽度
+        let heroWidth = width + 侧边栏.宽度
+        let heroHeight = horizontalSizeClass == .regular ? CGFloat(420) : heroWidth * 0.72
+        let expandedHeight = expandedHeroHeight(width: heroWidth, collapsedHeight: heroHeight)
         let expandedTopInset = max((viewportSize.height - expandedHeight) / 2, 0)
         return max(expandedTopInset + expandedHeight - collapsedHeight, 0) * transitionProgress
-    }
-
-    private func heroGradient(
-        extendsThroughDescription: Bool,
-        regularTransitionStart: CGFloat
-    ) -> 沉浸封面渐变方案 {
-        if extendsThroughDescription, horizontalSizeClass == .regular {
-            return .常规(transitionStart: regularTransitionStart)
-        }
-        return extendsThroughDescription ? .紧凑延伸 : .紧凑标准
-    }
-
-    private func rasterizedHeroImage(
-        extendsThroughDescription: Bool,
-        regularTransitionStart: CGFloat,
-        revealProgress: CGFloat,
-        width: CGFloat,
-        renderedHeight: CGFloat,
-        minimumRasterHeight: CGFloat
-    ) -> some View {
-        let rasterBucket: CGFloat = 128
-        let rasterHeight = max(
-            (minimumRasterHeight / rasterBucket).rounded(.up) * rasterBucket,
-            (renderedHeight / rasterBucket).rounded(.up) * rasterBucket
-        )
-
-        return ZStack(alignment: .top) {
-            heroImageComposition(
-                gradient: heroGradient(
-                    extendsThroughDescription: extendsThroughDescription,
-                    regularTransitionStart: regularTransitionStart
-                ),
-                revealProgress: revealProgress
-            )
-            .frame(width: width, height: renderedHeight)
-        }
-        .frame(width: width, height: rasterHeight, alignment: .top)
-        .drawingGroup(opaque: false, colorMode: .nonLinear)
-        .frame(width: width, height: renderedHeight, alignment: .top)
-        .clipped()
-    }
-
-    /// 清晰、中等模糊、重度模糊三层图片按渐变叠加，再整体渐隐，与角色详情相同。
-    private func heroImageComposition(
-        gradient: 沉浸封面渐变方案,
-        revealProgress: CGFloat
-    ) -> some View {
-        let revealProgress = min(max(revealProgress, 0), 1)
-
-        return ZStack {
-            heroImageLayer(revealProgress: revealProgress)
-                .mask {
-                    ZStack {
-                        LinearGradient(stops: gradient.sharp.gradientStops, startPoint: .top, endPoint: .bottom)
-                        Color.white.opacity(revealProgress)
-                    }
-                }
-
-            heroImageLayer(revealProgress: revealProgress)
-                .blur(radius: gradient.mediumBlurRadius)
-                .mask {
-                    LinearGradient(stops: gradient.medium.gradientStops, startPoint: .top, endPoint: .bottom)
-                }
-                .opacity(1 - revealProgress)
-
-            heroImageLayer(revealProgress: revealProgress)
-                .blur(radius: gradient.heavyBlurRadius)
-                .mask {
-                    LinearGradient(stops: gradient.heavy.gradientStops, startPoint: .top, endPoint: .bottom)
-                }
-                .opacity(1 - revealProgress)
-        }
-        .compositingGroup()
-        .mask {
-            ZStack {
-                LinearGradient(stops: gradient.fade.gradientStops, startPoint: .top, endPoint: .bottom)
-                Color.white.opacity(revealProgress)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func heroImageLayer(revealProgress: CGFloat) -> some View {
-        if loadedHeroImage != nil || outgoingHeroImage != nil {
-            ZStack {
-                if let outgoingHeroImage {
-                    alignedHeroImage(outgoingHeroImage, revealProgress: revealProgress)
-                }
-                if let loadedHeroImage {
-                    alignedHeroImage(loadedHeroImage, revealProgress: revealProgress)
-                        .opacity(heroImageTransitionProgress)
-                        .animation(
-                            reduceMotion ? nil : .easeInOut(duration: 0.3),
-                            value: heroImageTransitionProgress
-                        )
-                }
-            }
-        } else {
-            Color.secondary.opacity(0.12)
-        }
-    }
-
-    /// 角色与人物的图片是竖图，顶部对齐，脸不会被裁掉。
-    private func alignedHeroImage(_ image: Image, revealProgress: CGFloat) -> some View {
-        GeometryReader { proxy in
-            image
-                .resizable()
-                .aspectRatio(heroSourceAspectRatio, contentMode: .fill)
-                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
-                .offset(y: horizontalSizeClass == .regular ? -60 * (1 - revealProgress) : 0)
-        }
-        .clipped()
     }
 
     private func activateHeroImage(_ image: Image, size: CGSize, for url: URL) {
@@ -531,9 +534,11 @@ struct AniList人物详情: View {
         transaction.disablesAnimations = true
         withTransaction(transaction) {
             outgoingHeroImage = shouldCrossfade ? loadedHeroImage : nil
+            outgoingHeroImageURL = shouldCrossfade ? loadedHeroImageURL : nil
             loadedHeroImage = image
             loadedHeroImageURL = url
             loadedHeroImageSize = size
+            heroImageRevision += 1
             heroImageTransitionProgress = shouldAnimate ? 0 : 1
         }
 
@@ -549,6 +554,7 @@ struct AniList人物详情: View {
             cleanup.disablesAnimations = true
             withTransaction(cleanup) {
                 outgoingHeroImage = nil
+                outgoingHeroImageURL = nil
             }
         }
     }
@@ -614,7 +620,7 @@ struct AniList人物详情: View {
                 ? .常规取样(
                     transitionStart: (heroHeight + 24 - descriptionOverlap) / layerHeight
                 )
-                : descriptionExtension > 0 ? .紧凑延伸 : .紧凑标准,
+                : descriptionExtension > 0 ? .紧凑延伸(有侧边栏: 侧边栏.存在) : .紧凑标准,
             itemCounts: ["profile": 详情?.资料.count ?? 0],
             geometry: geometry
         )
@@ -718,16 +724,20 @@ struct AniList人物详情: View {
                     if showsDescriptionCard {
                         descriptionContent(fillsAvailableHeight: true)
                             .frame(maxWidth: .infinity, alignment: .topLeading)
+                            .transition(.identity)
                     }
                 }
                 .padding(.horizontal, pageHorizontalPadding)
+                .transition(.identity)
             } else {
                 identity()
                     .padding(.horizontal, pageHorizontalPadding)
+                    .transition(.identity)
 
                 if showsDescriptionCard {
                     descriptionContent()
                         .padding(.horizontal, pageHorizontalPadding)
+                        .transition(.identity)
                 }
             }
         }
@@ -784,13 +794,15 @@ struct AniList人物详情: View {
                 Spacer(minLength: 14)
             }
 
-            if let 详情 {
-                if !详情.资料.isEmpty {
-                    profile(详情.资料)
-                        .沉浸详情文字阴影(style)
+            ZStack(alignment: .topLeading) {
+                if let 详情 {
+                    if !详情.资料.isEmpty {
+                        profile(详情.资料)
+                            .沉浸详情文字阴影(style)
+                    }
+                } else {
+                    loadingProfile
                 }
-            } else {
-                loadingProfile
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -888,18 +900,18 @@ struct AniList人物详情: View {
         let style = textStyle(for: "description.text")
         let 简介 = 详情?.简介
 
-        return Group {
+        return ZStack(alignment: .topLeading) {
             if let 简介, !简介.isEmpty {
                 简介预览文本视图(
                     text: 简介,
-                    lineLimit: 7,
+                    lineLimit: 5,
                     onTruncationChange: { isDescriptionTruncated = $0 }
                 )
                 .font(.body)
                 .沉浸详情文字前景色(style.primary, style: style)
-                .lineLimit(5)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .沉浸详情文字阴影(style)
+                .opacity(descriptionPresentationOpacity)
             } else {
                 简介预览文本视图(
                     text: String(repeating: "正在加载", count: 96),
@@ -910,8 +922,10 @@ struct AniList人物详情: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
+        .沉浸卡片平滑高度()
         .frame(maxHeight: fillsAvailableHeight ? .infinity : nil, alignment: .topLeading)
         .沉浸详情玻璃背景(
             外观,
@@ -926,7 +940,7 @@ struct AniList人物详情: View {
             guard 简介?.isEmpty == false, isDescriptionTruncated else { return }
             showsDescriptionSheet = true
         }
-        .allowsHitTesting(简介?.isEmpty == false)
+        .allowsHitTesting(简介?.isEmpty == false && descriptionPresentationOpacity > 0.99)
         .视觉小说沉浸取样框(["description", "description.text"])
     }
 
@@ -1079,7 +1093,11 @@ struct AniList人物详情: View {
         let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
 
         return ZStack(alignment: .bottomLeading) {
-            CachedAsyncImage(url: imageURL.flatMap(URL.init(string:)), contentMode: .fill)
+            CachedAsyncImage(
+                url: imageURL.flatMap(URL.init(string:)),
+                contentMode: .fill,
+                targetMaxPixelSize: max(cardWidth, cardHeight) * 3
+            )
                 .frame(width: cardWidth, height: cardHeight)
                 .background(Color.secondary.opacity(0.12))
                 .clipShape(shape)
@@ -1115,7 +1133,11 @@ struct AniList人物详情: View {
         .overlay {
             shape.stroke(Color.white.opacity(0.12), lineWidth: 0.5)
         }
-        .shadow(color: .black.opacity(0.16), radius: 16, y: 9)
+        .background {
+            shape
+                .fill(Color.平台系统背景)
+                .shadow(color: .black.opacity(0.16), radius: 16, y: 9)
+        }
         .contentShape(shape)
     }
 

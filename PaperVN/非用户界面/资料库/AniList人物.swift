@@ -50,6 +50,28 @@ struct AniList人物: Identifiable, Hashable {
 enum AniList人物服务 {
     /// 每页取这么多部作品，再从作品里取出角色与制作人员：列表跟着所选的作品种类走（轻小说就是轻小说的角色）。
     private static let 每页作品数 = 20
+    private static let 详情缓存时长: TimeInterval = 60 * 60
+    private static var 详情缓存: [String: (savedAt: Date, value: 详情)] = [:]
+
+    private static func 详情缓存键(种类: AniList人物.人物种类, id: Int) -> String {
+        "\(种类.rawValue)-\(id)"
+    }
+
+    static func 已缓存详情(人物: AniList人物) -> 详情? {
+        详情缓存[详情缓存键(种类: 人物.种类, id: 人物.anilistID)]?.value
+    }
+
+    private static func 新鲜缓存(种类: AniList人物.人物种类, id: Int) -> 详情? {
+        guard let cached = 详情缓存[详情缓存键(种类: 种类, id: id)],
+              Date().timeIntervalSince(cached.savedAt) < 详情缓存时长 else {
+            return nil
+        }
+        return cached.value
+    }
+
+    private static func 存入缓存(_ detail: 详情, 种类: AniList人物.人物种类, id: Int) {
+        详情缓存[详情缓存键(种类: 种类, id: id)] = (.now, detail)
+    }
 
     private static func 媒体条件(_ type: 作品类型) -> String {
         switch type {
@@ -214,6 +236,7 @@ enum AniList人物服务 {
     struct 日期: Decodable { let year: Int?; let month: Int?; let day: Int? }
 
     static func 角色详情(_ id: Int) async throws -> 详情 {
+        if let cached = 新鲜缓存(种类: .角色, id: id) { return cached }
         struct 声优: Decodable { let id: Int; let name: 名字?; let image: 图片? }
         struct 边: Decodable { let characterRole: String?; let voiceActors: [声优]?; let node: AniList作品? }
         struct 作品列表: Decodable { let edges: [边] }
@@ -280,10 +303,12 @@ enum AniList人物服务 {
             }
         }
         result.相关人物 = actors
+        存入缓存(result, 种类: .角色, id: id)
         return result
     }
 
     static func 制作人员详情(_ id: Int) async throws -> 详情 {
+        if let cached = 新鲜缓存(种类: .制作人员, id: id) { return cached }
         struct 边: Decodable { let staffRole: String?; let node: AniList作品? }
         struct 作品列表: Decodable { let edges: [边] }
         struct 角色节点: Decodable { let id: Int; let name: 名字?; let image: 图片? }
@@ -351,10 +376,12 @@ enum AniList人物服务 {
             guard let name = node.name?.full ?? node.name?.native else { return nil }
             return AniList人物(种类: .角色, anilistID: node.id, 名字: name, 原名: node.name?.native, 图片: node.image?.large ?? node.image?.medium, 作品: nil)
         }
+        存入缓存(result, 种类: .制作人员, id: id)
         return result
     }
 
     static func 动画公司详情(_ id: Int) async throws -> 详情 {
+        if let cached = 新鲜缓存(种类: .会社, id: id) { return cached }
         struct 作品列表: Decodable { let nodes: [AniList作品] }
         struct 公司: Decodable { let name: String; let media: 作品列表? }
         struct 响应: Decodable { struct 数据: Decodable { let Studio: 公司? }; let data: 数据 }
@@ -379,6 +406,7 @@ enum AniList人物服务 {
         result.作品 = (studio.media?.nodes ?? []).compactMap { node in
             作品(node, type: .anime).map { 出演作品(作品: $0, 说明: $0.年份.map(String.init)) }
         }
+        存入缓存(result, 种类: .会社, id: id)
         return result
     }
 }

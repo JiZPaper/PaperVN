@@ -17,7 +17,6 @@ setvbuf(stdout, nil, _IOLBF, 0)
 let 仓库 = URL(fileURLWithPath: ProcessInfo.processInfo.environment["PAPERVN_APP_ROOT"] ?? FileManager.default.currentDirectoryPath)
 let 进度URL = ProcessInfo.processInfo.environment["THEME_SONG_PROGRESS"].map(URL.init(fileURLWithPath:))
     ?? 仓库.appending(path: "Tools/主题曲映射/进度/进度.json")
-let 校正URL = 仓库.appending(path: "Tools/主题曲映射人工校正.json")
 let 作品映射URL = 仓库.appending(path: "PaperVN/Resources/PaperVNWorkMap.json")
 var 输出URL = 仓库.appending(path: "PaperVN/Resources/PaperVNThemeSongMap.json")
 
@@ -785,11 +784,13 @@ struct 校正文件: Decodable {
     }
     struct 显示: Decodable { let title: String?; let artist: String? }
 }
-let 近似标记 = (try? JSONDecoder().decode(校正文件.self, from: Data(contentsOf: 校正URL)))?.近似 ?? [:]
-let 近似显示 = (try? JSONDecoder().decode(校正文件.self, from: Data(contentsOf: 校正URL)))?.近似显示 ?? [:]
-let correctionReasons = (try? JSONDecoder().decode(校正文件.self, from: Data(contentsOf: 校正URL)))?.依据 ?? [:]
-let corrections = (try? JSONDecoder().decode(校正文件.self, from: Data(contentsOf: 校正URL)))?.songs ?? [:]
-let uncertainCorrections = (try? JSONDecoder().decode(校正文件.self, from: Data(contentsOf: 校正URL)))?.不确定 ?? [:]
+// 人工判定（含近似版本、显示信息）都直接写在服务器上的映射里，合并时已确认的歌保留服务器的值（theme-song-map.mjs）。
+// 生成工具不再读本机的人工校正文件，只给出自动匹配的结果。
+let 近似标记: [String: String?] = [:]
+let 近似显示: [String: 校正文件.显示] = [:]
+let correctionReasons: [String: String] = [:]
+let corrections: [String: Int?] = [:]
+let uncertainCorrections: [String: 校正文件.候选] = [:]
 let needLookup = corrections.values.compactMap { $0 }.filter { progress.校正曲目[String($0)] == nil }
 let 其他地区 = ["cn", "us", "tw", "hk", "kr"]
 /// 日本商店查不到的曲目在别的地区找；日本那次请求失败时会误判，所以先在日本再查一次确认。

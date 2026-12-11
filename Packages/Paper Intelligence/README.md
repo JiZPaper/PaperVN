@@ -2,11 +2,13 @@
 
 PaperVN 搜索页智能搜索模型（Paper智能）的设备端名称模糊匹配，抽成独立的 Swift Package。读取 `.pvss` 模型文件，按名称搜索视觉小说、角色、会社、制作人员、动画、漫画和轻小说；查询文本不会离开设备。
 
-App 里的原版代码仍在 `PaperVN/智能搜索/`，这里是同一套搜索逻辑去掉了 App 专用的部分（模型下载、存储位置、本地化文案）。修改搜索逻辑时两边要一起改。
+PaperVN App 直接使用这个 Package（搜索引擎、名称索引、排序器和从名称库构建模型文件），App 里只剩模型文件放在哪里、名称库的静默更新和把详情解码成界面用的类型（`PaperVN/智能搜索/`）。这个 Package 在 Debug 下也按 `-O` 编译：名称匹配和构建索引都是大量循环，不优化时慢几十倍。
 
 ## 模型文件
 
-本 Package 不附带模型。最新的模型在：
+本 Package 不附带模型，支持格式 4 和格式 5 的模型文件（两者的索引部分相同）。
+
+格式 4 的模型在：
 
 ```
 https://r2-papervn.jizpaper.com/Resources/PaperVNSmartSearch-v4.pvss
@@ -14,7 +16,7 @@ https://r2-papervn.jizpaper.com/Resources/PaperVNSmartSearch-v4.pvss
 
 （格式 3 的旧模型仍在 `Resources/PaperVNSmartSearch.pvss`，供旧版 App 使用，本 Package 不再支持。）
 
-App 安装包里预装的一份在 `PaperVN/Resources/PaperVNSmartSearch.pvss`。模型约 90 MB，搜索时按内存映射读取，不会整个复制进内存。
+格式 5 不再整个下发：App 从名称库（`https://papervn.jizpaper.com/names/manifest.json` 列出的分片）在设备上构建模型文件（本 Package 的 `智能搜索索引构建`），名称库每天更新新作品。索引和格式 4 相同，另外带着搜索结果卡片的详情（`命中.详情`、`详情(_:)`）和手动标题（`手动标题()`）。模型搜索时按内存映射读取，不会整个复制进内存。
 
 ## 使用
 
@@ -33,6 +35,7 @@ for 命中 in 结果.命中 {
 - `系列`：同系列的视觉小说这个值相同；`所属作品`：角色的主要出场作品。
 - `智能搜索模型文件.读取标识(url)` 只读文件开头就能取得模型标识，开头的日期可以用来比较新旧。
 - 替换模型文件后调用 `卸载()`，下次搜索时重新加载。
+- `智能搜索引擎(模型URL:准备:)`：模型文件还读不出来时先调用 `准备`（例如从名称库构建），完成后再读。
 
 ## 文件格式
 

@@ -2,7 +2,9 @@ import Combine
 @preconcurrency import DeclaredAgeRange
 import Foundation
 import OSLog
+#if os(iOS)
 import FamilyControls
+#endif
 
 enum 家庭控制授权状态: String, Sendable {
     case notDetermined
@@ -37,10 +39,6 @@ enum 家长年龄级别: Int, Codable, Comparable, Sendable {
 
     static func < (lhs: Self, rhs: Self) -> Bool {
         lhs.rawValue < rhs.rawValue
-    }
-
-    var requiresEnforcement: Bool {
-        self >= .teen16To17
     }
 
     var localizedTitle: String {
@@ -231,6 +229,7 @@ final class 家长控制中心: ObservableObject {
             )
         }
 
+        #if os(iOS)
         familyAuthorizationObserver = AuthorizationCenter.shared
             .$authorizationStatus
             .receive(on: RunLoop.main)
@@ -239,10 +238,16 @@ final class 家长控制中心: ObservableObject {
                 refreshFamilyAuthorizationStatus()
                 recomputePolicyAndNormalizeSettings()
             }
+        #endif
     }
 
+    /// 儿童账户授权（屏幕使用时间）只有 iPhone、iPad 支持；Mac 上仍按共享的年龄范围控制。
     var canRequestFamilyAuthorization: Bool {
+        #if os(iOS)
         true
+        #else
+        false
+        #endif
     }
 
     var familyChildAuthorizationIsActive: Bool {
@@ -282,8 +287,10 @@ final class 家长控制中心: ObservableObject {
         guard !isRequestingFamilyAuthorization else { return }
         isRequestingFamilyAuthorization = true
         lastErrorMessage = nil
-        defer { isRequestingFamilyAuthorization = false }
 
+        #if os(iOS)
+        // 只有 iOS 有家人共享授权；defer 放在这里，macOS 上整段是空的，不会出现“defer 立即执行”的警告
+        defer { isRequestingFamilyAuthorization = false }
         do {
             try await AuthorizationCenter.shared.requestAuthorization(for: .child)
             defaults.set(
@@ -312,6 +319,9 @@ final class 家长控制中心: ObservableObject {
                 )
             }
         }
+        #else
+        isRequestingFamilyAuthorization = false
+        #endif
     }
 
     @available(iOS 26.0, *)
@@ -397,6 +407,9 @@ final class 家长控制中心: ObservableObject {
     }
 
     private func refreshFamilyAuthorizationStatus() {
+        #if os(macOS)
+        familyAuthorizationStatus = .notDetermined
+        #else
         let status = AuthorizationCenter.shared.authorizationStatus
         if #available(iOS 26.4, *), status == .approvedWithDataAccess {
             familyAuthorizationStatus = .approvedWithDataAccess
@@ -414,9 +427,15 @@ final class 家长控制中心: ObservableObject {
                 familyAuthorizationStatus = .notDetermined
             }
         }
+        #endif
     }
 
     private static func familyAuthorizationErrorMessage(for error: Error) -> String {
+        #if os(macOS)
+        return String(
+            localized: "无法完成儿童账户授权。请确认当前Apple账户属于家庭中的儿童成员后再试。"
+        )
+        #else
         guard let familyError = error as? FamilyControlsError else {
             return String(
                 localized: "无法完成儿童账户授权。请确认当前Apple账户属于家庭中的儿童成员后再试。"
@@ -433,6 +452,7 @@ final class 家长控制中心: ObservableObject {
                 localized: "无法完成儿童账户授权。请确认当前Apple账户属于家庭中的儿童成员后再试。"
             )
         }
+        #endif
     }
 
     private func recomputePolicyAndNormalizeSettings() {
@@ -563,7 +583,7 @@ final class 家长控制中心: ObservableObject {
         if declaration == .guardianDeclared {
             return String(localized: "由家长或监护人确认")
         }
-        if #available(iOS 26.5, *), declaration == .confirmed {
+        if #available(iOS 26.5, macOS 26.5, *), declaration == .confirmed {
             return String(localized: "已确认")
         }
         return String(localized: "已通过系统确认")

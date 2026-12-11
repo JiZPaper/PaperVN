@@ -9,6 +9,8 @@ private struct 作品编辑草稿: Equatable {
     var 卷数: Int
     var 开始日期: Date?
     var 完成日期: Date?
+    /// 赛博仓鼠模式：已有哪些资源。
+    var 持有 = 资源持有记录()
 }
 
 /// 动画、漫画与轻小说的资料库编辑页面。排版和交互与视觉小说的 `资料库编辑页面` 一致：
@@ -18,10 +20,12 @@ struct 作品资料库编辑页面: View {
     let title: 标题工具.标题结果
 
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("autoFillStartDate") private var autoFillStartDate = true
-    @AppStorage("autoFillFinishDate") private var autoFillFinishDate = true
+    @AppStorage(App设置键.autoFillStartDate) private var autoFillStartDate = true
+    @AppStorage(App设置键.autoFillFinishDate) private var autoFillFinishDate = true
 
     @State private var draft: 作品编辑草稿
+    @State private var 特别篇草稿 = 特别篇进度草稿()
+    @State private var 格子模式 = 进度格子模式.进度
     @State private var originalDraft: 作品编辑草稿
     @State private var showDiscardAlert = false
     @State private var showDateCorrectionAlert = false
@@ -34,7 +38,10 @@ struct 作品资料库编辑页面: View {
     /// 手动输入话数或卷数，适合几百话的作品。
     @State private var 正在输入: 进度项?
     @State private var progressInput = ""
+    /// 手指正在进度格子上连续滑动选择：列表停止滚动，也不当作下拉关闭。
+    @State private var 格子拖动中 = false
 
+    private var 仓鼠模式: 赛博仓鼠模式状态
     private enum 进度项 {
         case 话数
         case 卷数
@@ -43,19 +50,27 @@ struct 作品资料库编辑页面: View {
     init(entry: 本地资料库条目, title: 标题工具.标题结果) {
         self.entry = entry
         self.title = title
+        仓鼠模式 = 赛博仓鼠模式状态(entry.类型)
         let initial = 作品编辑草稿(
             状态: entry.状态 ?? .planning,
             评分: Int((Double(entry.评分 ?? 0) / 10).rounded()),
             进度: entry.进度 ?? 0,
             卷数: entry.卷数 ?? 0,
             开始日期: Self.date(from: entry.开始日期),
-            完成日期: Self.date(from: entry.完成日期)
+            完成日期: Self.date(from: entry.完成日期),
+            持有: entry.持有 ?? 资源持有记录()
         )
         _draft = State(initialValue: initial)
         _originalDraft = State(initialValue: initial)
     }
 
-    private var hasChanges: Bool { draft != originalDraft }
+    private var hasChanges: Bool { 整理(draft) != 整理(originalDraft) || !特别篇草稿.isEmpty }
+
+    private func 整理(_ value: 作品编辑草稿) -> 作品编辑草稿 {
+        var value = value
+        value.持有 = value.持有.整理后 ?? 资源持有记录()
+        return value
+    }
     private var 是动画: Bool { entry.类型 == .anime }
 
     var body: some View {
@@ -66,6 +81,9 @@ struct 作品资料库编辑页面: View {
                 ratingSection
                 datesSection
             }
+            .disabled(isSaving)
+            .scrollDisabled(格子拖动中)
+            .environment(\.进度格子拖动中, $格子拖动中)
             .onChange(of: draft.状态) { _, status in
                 applyAutomaticDates(for: status)
             }
@@ -85,20 +103,12 @@ struct 作品资料库编辑页面: View {
                         Label("关闭", systemImage: "xmark")
                     }
                     .disabled(isSaving)
-                    .confirmationDialog(
-                        "要放弃更改吗？",
+                    .放弃更改确认(
                         isPresented: $showDiscardAlert,
-                        titleVisibility: .visible
-                    ) {
-                        Button("保存更改") {
-                            Task { await save() }
-                        }
-                        Button("放弃更改", role: .destructive) {
-                            dismiss()
-                        }
-                    } message: {
-                        Text("尚未保存的状态、进度、评分或日期将会丢失。")
-                    }
+                        message: "尚未保存的状态、进度、评分或日期将会丢失。",
+                        保存: { Task { await save() } },
+                        放弃: { dismiss() }
+                    )
                 }
 
                 ToolbarItem(placement: .confirmationAction) {
@@ -122,18 +132,10 @@ struct 作品资料库编辑页面: View {
             }
         }
         .interactiveDismissDisabled(hasChanges || isSaving)
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 24)
-                .onEnded { value in
-                    guard hasChanges,
-                          !isSaving,
-                          value.translation.height > 90,
-                          abs(value.translation.height) > abs(value.translation.width) else {
-                        return
-                    }
-                    showDiscardAlert = true
-                }
-        )
+        .弹窗尝试关闭时 {
+            guard hasChanges, !isSaving, !格子拖动中 else { return }
+            showDiscardAlert = true
+        }
         .alert(
             "无法保存",
             isPresented: Binding(
@@ -227,16 +229,26 @@ struct 作品资料库编辑页面: View {
 
     private var progressSection: some View {
         Section {
-            进度步进器(
-                标题: 进度标题,
-                systemImage: 是动画 ? "play.rectangle" : "book",
-                值: $draft.进度,
-                总数: entry.总数,
-                上限: 99_999,
-                项: .话数
-            )
-            // 漫画与轻小说另外记已读卷数
-            if !是动画 {
+            // 赛博仓鼠模式下格子能在行里展开时，进度直接在格子上设置，不再显示加减号的步进器；
+            // 没打开此模式，或数量太多、格子要进下一页时，仍用步进器
+            if !(是动画 && 仓鼠模式.已启用 && 进度与收集行.在行里展开(进度: draft.进度, 收集: 已有话.wrappedValue, 总数: entry.总数)) {
+                进度步进器(
+                    标题: 进度标题,
+                    systemImage: 是动画 ? "play.rectangle" : "book",
+                    值: $draft.进度,
+                    总数: entry.总数,
+                    上限: 99_999,
+                    项: .话数
+                )
+            }
+            if 是动画 {
+                进度与收集行(进度: $draft.进度, 收集: 已有话, 总数: entry.总数, 模式: $格子模式)
+                特别篇进度行(
+                    正篇ID: entry.id, 草稿: $特别篇草稿, 模式: $格子模式,
+                    正篇已有选择器: 进度与收集行.在行里展开(进度: draft.进度, 收集: 已有话.wrappedValue, 总数: entry.总数)
+                )
+            } else {
+                // 漫画与轻小说另外记已读卷数
                 进度步进器(
                     标题: 卷数标题,
                     systemImage: "books.vertical",
@@ -251,6 +263,10 @@ struct 作品资料库编辑页面: View {
         }
     }
 
+    private var 已有话: Binding<编号集合> {
+        Binding(get: { draft.持有.话 ?? 编号集合() }, set: { draft.持有.话 = $0.isEmpty ? nil : $0 })
+    }
+
     private func 进度步进器(
         标题: LocalizedStringKey,
         systemImage: String,
@@ -259,17 +275,10 @@ struct 作品资料库编辑页面: View {
         上限: Int,
         项: 进度项
     ) -> some View {
-        // 绑定带动画，加减时数字使用系统的数字滚动效果
-        Stepper(value: 值.animation(.snappy), in: 0...(总数 ?? 上限)) {
+        // 图标和标题放在 Stepper 外面（LabeledContent 的标签），才会像其他行一样把图标排成一列、套用强调色，各行文字对齐；
+        // Stepper 只显示加减按钮。绑定带动画，加减时数字使用系统的数字滚动效果
+        LabeledContent {
             HStack {
-                // Stepper 的标签不会套用强调色，图标要单独设为强调色，和上下的图标一致
-                Label {
-                    Text(标题)
-                } icon: {
-                    Image(systemName: systemImage)
-                        .foregroundStyle(.tint)
-                }
-                Spacer()
                 // 点按数字可以直接输入
                 Button {
                     progressInput = String(值.wrappedValue)
@@ -282,7 +291,12 @@ struct 作品资料库编辑页面: View {
                 }
                 .buttonStyle(.borderless)
                 .accessibilityHint(Text("输入数字"))
+                Stepper(标题, value: 值.animation(.snappy), in: 0...(总数 ?? 上限))
+                    .labelsHidden()
+                    .fixedSize()
             }
+        } label: {
+            Label(标题, systemImage: systemImage)
         }
         .sensoryFeedback(.selection, trigger: 值.wrappedValue)
     }
@@ -396,7 +410,7 @@ struct 作品资料库编辑页面: View {
                 .buttonStyle(.borderless)
                 .accessibilityLabel("清除日期")
             } else {
-                Button("添加日期") {
+                Button("操作.添加日期") {
                     date.wrappedValue = Calendar.current.startOfDay(for: Date())
                 }
                 .buttonStyle(.borderless)
@@ -475,13 +489,37 @@ struct 作品资料库编辑页面: View {
         guard !isSaving else { return }
         isSaving = true
         saveError = nil
-        var updated = 本地资料库.shared.条目.first { $0.id == entry.id } ?? entry
+        do {
+            try await 特别篇草稿.保存()
+            特别篇草稿 = 特别篇进度草稿()
+        } catch {
+            isSaving = false
+            saveError = error.localizedDescription
+            return
+        }
+        guard 整理(draft) != 整理(originalDraft) else {
+            isSaving = false
+            dismiss()
+            return
+        }
+        var updated = 本地资料库.shared.条目(id: entry.id) ?? entry
         updated.状态 = draft.状态
         updated.评分 = draft.评分 == 0 ? nil : draft.评分 * 10
         updated.进度 = draft.进度
         if !是动画 { updated.卷数 = draft.卷数 }
         updated.开始日期 = Self.string(from: draft.开始日期)
         updated.完成日期 = Self.string(from: draft.完成日期)
+        updated.持有 = draft.持有.整理后
+        // 只改了已有资源：这项记录只在资料库里，不需要推送到平台
+        var listDraft = draft
+        listDraft.持有 = originalDraft.持有
+        guard listDraft != originalDraft else {
+            本地资料库.shared.更新(updated, 记为更改: false)
+            originalDraft = draft
+            isSaving = false
+            dismiss()
+            return
+        }
         let datesChanged = draft.开始日期 != originalDraft.开始日期 || draft.完成日期 != originalDraft.完成日期
         do {
             try await PaperVNSync中心.shared.存储(updated, 推送日期: datesChanged)
@@ -516,77 +554,6 @@ struct 作品资料库编辑页面: View {
     }()
 }
 
-
-/// 已登录的平台都无法同步这类作品时编辑资料库的提示。
-struct 无法编辑资料库提示: ViewModifier {
-    /// 不为 nil 时显示提示。
-    @Binding var 限制: PaperVNSync中心.资料库编辑限制?
-
-    func body(content: Content) -> some View {
-        content.alert(
-            "无法编辑资料库",
-            isPresented: Binding(get: { 限制 != nil }, set: { if !$0 { 限制 = nil } })
-        ) {
-            Button("好") {}
-        } message: {
-            Text(verbatim: 说明)
-        }
-    }
-
-    /// 新增平台时要检查这里的说明：Bangumi 是单独写的原因，其他平台按 `同步能力.支持的类型` 生成“不支持某类记录”。
-    /// 新平台如果是因为别的原因不能同步（例如只能导入），要像 Bangumi 一样单独写一句。
-    private var 说明: String {
-        guard let 限制 else { return "" }
-        let reasons = 限制.无法同步.map { platform -> String in
-            if platform == .bangumi {
-                return String(localized: "Bangumi番组计划不提供PaperVN所需“从资料库删除”功能对应的API。无法向Bangumi番组计划同步资料库。")
-            }
-            // 平台不支持记录哪些类型就写哪些，例如 Annict 是“漫画与轻小说”，VNDB 是“动画、漫画与轻小说”
-            let types = 作品类型.allCases
-                .filter { $0 != .visualNovel && !platform.同步能力.支持的类型.contains($0) }
-                .map(\.localizedTitle)
-            return String(localized: "\(platform.localizedTitle)不支持\(types.并列)记录。无法向\(platform.localizedTitle)同步资料库。")
-        }
-        let names = 限制.可登录.map(\.localizedTitle).顿号并列
-        return (reasons + [
-            String(localized: "请至少登录\(names)之一以编辑资料库。"),
-            // 登录了 Paper Account 时资料库随它同步，所有类型都可以编辑（见 需要登录才能编辑）
-            String(localized: "你也可以通过登录Paper账户来编辑资料库。"),
-        ]).joined()
-    }
-}
-
-extension [String] {
-    /// “动画、漫画与轻小说”的写法。系统列表格式在中文用“和”、在日语不加“と”，所以中文与日语用目录里的“%@与%@”，
-    /// 其他语言交给系统（例如英语“A, B, and C”）。
-    var 并列: String {
-        guard Self.用中日写法 else { return formatted(.list(type: .and).locale(Self.界面语言)) }
-        guard let last else { return "" }
-        guard count > 1 else { return last }
-        return String(localized: "\(dropLast().joined(separator: "、"))与\(last)")
-    }
-
-    /// “MyAnimeList、AniList”的写法，只用顿号不加“与”。系统列表格式在中文会加“和”，所以中文与日语直接用“、”，
-    /// 其他语言交给系统（例如英语“A, B, and C”）。
-    var 顿号并列: String {
-        Self.用中日写法 ? joined(separator: "、") : formatted(.list(type: .and).locale(Self.界面语言))
-    }
-
-    /// App 实际显示的语言，而不是系统首选语言（两者可能不同，例如系统语言 App 不支持时）。
-    private static var 界面语言: Locale {
-        Locale(identifier: Bundle.main.preferredLocalizations.first ?? "zh-Hans")
-    }
-
-    private static var 用中日写法: Bool {
-        ["zh", "ja"].contains(界面语言.language.languageCode?.identifier)
-    }
-}
-
-extension View {
-    func 无法编辑资料库提示(_ 限制: Binding<PaperVNSync中心.资料库编辑限制?>) -> some View {
-        modifier(PaperVN.无法编辑资料库提示(限制: 限制))
-    }
-}
 
 #if DEBUG
 // MARK: - 预览

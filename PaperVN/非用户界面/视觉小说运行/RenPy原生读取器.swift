@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(KiriKiri)
 import KiriKiri
+#endif
 
 /// 电脑版的 Ren'Py 游戏没有网页入口。这里把 Ren'Py 官方的 WebAssembly 运行库当页面，
 /// 把游戏的 game 文件夹挂进它的虚拟文件系统：文件只在读到时才通过同步请求按块取，不用像官方网页版那样把整个游戏读进内存。

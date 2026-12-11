@@ -42,3 +42,21 @@ struct 作品标题覆盖Tests {
         #expect(result == [用户多语言标题(lang: "und", title: "ゆるキャン△ OVA", latin: nil, official: true, main: true)])
     }
 }
+
+/// 名称库里的手动标题：条目键换成后台指定作品用的平台 ID。
+struct 名称库手动标题Tests {
+    @Test func 条目键换成平台ID() {
+        let 标题 = Data(#"{"zh-Hans":"摇曳露营△ OVA"}"#.utf8)
+        let mal = 作品标题覆盖.名称库条目(键: "a38474", 数据: 标题)
+        #expect(mal?.type == "anime" && mal?.platform == "myAnimeList" && mal?.platformID == "38474")
+        let aniList = 作品标题覆盖.名称库条目(键: "m\(0x8000_0000 + 30013)", 数据: 标题)
+        #expect(aniList?.type == "manga" && aniList?.platform == "aniList" && aniList?.platformID == "30013")
+        let bangumi = 作品标题覆盖.名称库条目(键: "n\(0x4000_0000 + 1984)", 数据: 标题)
+        #expect(bangumi?.type == "lightNovel" && bangumi?.platform == "bangumi" && bangumi?.platformID == "1984")
+        let vn = 作品标题覆盖.名称库条目(键: "v17", 数据: 标题)
+        #expect(vn?.type == "visualNovel" && vn?.platform == "vndb" && vn?.platformID == "v17")
+        #expect(vn?.titles == ["zh-Hans": "摇曳露营△ OVA"])
+        #expect(作品标题覆盖.名称库条目(键: "c17", 数据: 标题) == nil)
+        #expect(作品标题覆盖.名称库条目(键: "a1", 数据: Data("{}".utf8)) == nil)
+    }
+}

@@ -97,6 +97,7 @@ struct 角色详情: View {
     @State private var revealImage = false
     @State private var immersiveViewportSize: CGSize = .zero
     @State private var immersiveDivisionFrame: CGRect?
+    @State private var 侧边栏 = 沉浸详情侧栏边距()
     @State private var revealedRelatedImageIDs: Set<String> = []
     @State private var revealedTraitIDs: Set<String> = []
     @State private var showTranslatedTraits = false
@@ -126,43 +127,54 @@ struct 角色详情: View {
         沉浸封面文字取样几何?
     @State private var immersiveTextSamplingCoordinator =
         沉浸封面文字取样任务协调器(校准名称: "角色")
-    @State private var immersiveHeroGestureIsActive = false
-    @State private var immersiveHeroIsExpanded = false
+    /// 封面手势与展开状态只给文字取样逻辑用，不参与界面绘制。
+    /// 放进不被观察的引用里：写成 @State 时，手势开始和越过展开阈值的那一帧会让整页 body 重算，正好卡在触感反馈上。
+    @State private var heroInteraction = 沉浸封面交互记录()
+    private var immersiveHeroGestureIsActive: Bool {
+        get { heroInteraction.手势进行中 }
+        nonmutating set { heroInteraction.手势进行中 = newValue }
+    }
+    private var immersiveHeroIsExpanded: Bool {
+        get { heroInteraction.已展开 }
+        nonmutating set { heroInteraction.已展开 = newValue }
+    }
     @State private var immersiveAutomaticAppearance: 沉浸详情外观?
     @State private var immersiveAutomaticAppearanceURL: URL?
     @State private var immersiveLoadedHeroImage: Image?
     @State private var immersiveLoadedHeroImageURL: URL?
     @State private var immersiveLoadedHeroAspectRatio: CGFloat?
     @State private var immersiveOutgoingHeroImage: Image?
+    @State private var immersiveOutgoingHeroImageURL: URL?
+    @State private var immersiveHeroImageRevision = 0
     @State private var immersiveHeroImageTransitionProgress: CGFloat = 1
     @State private var immersiveHeroImageTransitionGeneration = 0
     @StateObject private var blurRevealConfirmation = 模糊解除确认器()
 
-    @AppStorage("staffNameLang")
+    @AppStorage(App设置键.staffNameLang)
     private var nameLanguage: 制作人员语言 = .romaji
-    @AppStorage("preferredTitleLang")
+    @AppStorage(App设置键.preferredTitleLang)
     private var preferredTitleLang: 标题语言 = .original
-    @AppStorage("fallbackTitleLang")
+    @AppStorage(App设置键.fallbackTitleLang)
     private var fallbackTitleLang: 标题语言 = .original
-    @AppStorage("allowUnofficialTitles")
+    @AppStorage(App设置键.allowUnofficialTitles)
     private var allowUnofficialTitles = false
-    @AppStorage("contentFilterEnabled")
+    @AppStorage(App设置键.contentFilterEnabled)
     private var contentFilterEnabled = false
-    @AppStorage("sexualThreshold")
+    @AppStorage(App设置键.sexualThreshold)
     private var sexualThreshold: Double = 0.8
-    @AppStorage("violenceThreshold")
+    @AppStorage(App设置键.violenceThreshold)
     private var violenceThreshold: Double = 1
-    @AppStorage("filterMode")
+    @AppStorage(App设置键.filterMode)
     private var filterMode: 内容过滤模式 = .both
-    @AppStorage("contentRestrictionMethod")
+    @AppStorage(App设置键.contentRestrictionMethod)
     private var storedContentRestrictionMethod: 内容限制方式 = .blurred
 
     private var contentRestrictionMethod: 内容限制方式 {
         contentRestrictionMethodOverride ?? storedContentRestrictionMethod
     }
-    @AppStorage("spoilerTagBlurLevel")
+    @AppStorage(App设置键.spoilerTagBlurLevel)
     private var spoilerTagBlurLevel = 剧透标签模糊设置.majorOnly.rawValue
-    @AppStorage("descriptionTranslationLanguage")
+    @AppStorage(App设置键.descriptionTranslationLanguage)
     private var targetLanguage: 简介翻译语言 = .simplifiedChinese
     @AppStorage(VNDB简介翻译模式.设置键)
     private var descriptionTranslationMode: VNDB简介翻译模式 = .openSourceFetch
@@ -279,6 +291,17 @@ struct 角色详情: View {
             let lookupKey = manualDescriptionLookupKeyValue(
                 mode: translationMode
             )
+            if !targetLanguage.需要翻译 {
+                manualDescription = nil
+                translatedDescription = nil
+                showTranslatedDescription = false
+                hasFinishedManualDescriptionLookup = true
+                manualDescriptionLookupTimedOut = false
+                manualDescriptionLookupKey = lookupKey
+                manualDescriptionPresentationOpacity = 1
+                await loadDetail(forceRefresh: true)
+                return
+            }
             let cachedResult = VNDB简介人工翻译.译文缓存结果(
                 for: characterID,
                 type: .character,
@@ -387,10 +410,10 @@ struct 角色详情: View {
         .sheet(isPresented: $showDescriptionSheet) {
             if let detail {
                 characterDescriptionSheet(detail)
-                    .navigationTransition(.zoom(
+                    .弹窗缩放转场(
                         sourceID: "CharacterDescriptionSheet",
                         in: descriptionNamespace
-                    ))
+                    )
             }
         }
         .overlay(alignment: .bottom) {
@@ -498,6 +521,7 @@ struct 角色详情: View {
             immersiveViewportSize = size
         }
         .沉浸详情折叠区域(读取到: $immersiveDivisionFrame)
+        .沉浸详情侧边栏(读取到: $侧边栏)
         .scrollIndicators(.hidden)
         .coordinateSpace(name: "ImmersiveCharacterScroll")
         .onPreferenceChange(角色沉浸取样框PreferenceKey.self) { frames in
@@ -545,12 +569,12 @@ struct 角色详情: View {
     private func immersivePrimaryInformation(
         _ detail: 角色详细信息,
         showsContent: Bool = true
-    ) -> AnyView {
+    ) -> some View {
         let hasDescription = detail.cleanDescription?.isEmpty == false
         let showsLoadingPlaceholders = self.detail == nil
         let showsDescription = showsContent && shouldDisplayDescription
 
-        return AnyView(VStack(
+        return VStack(
             alignment: .leading,
             spacing: 沉浸详情布局.主要信息间距
         ) {
@@ -560,21 +584,21 @@ struct 角色详情: View {
                     divisionFrame: immersiveDivisionFrame,
                     horizontalInset: immersivePageHorizontalPadding
                 ) {
-                    AnyView(immersiveIdentity(
+                    immersiveIdentity(
                         detail,
                         fillsAvailableHeight:
                             hasDescription || showsLoadingPlaceholders,
                         showsContent: showsContent
-                    ))
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                    )
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
 
                     if hasDescription || showsLoadingPlaceholders {
-                        AnyView(immersiveDescription(
+                        immersiveDescription(
                             detail,
                             outerHorizontalPadding: 0,
                             fillsAvailableHeight: true,
                             showsContent: showsDescription
-                        ))
+                        )
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                         .transition(.identity)
                     }
@@ -582,117 +606,96 @@ struct 角色详情: View {
                 .padding(.horizontal, immersivePageHorizontalPadding)
                 .transition(.identity)
             } else {
-                AnyView(immersiveIdentity(detail, showsContent: showsContent))
+                immersiveIdentity(detail, showsContent: showsContent)
                     .padding(.horizontal, immersivePageHorizontalPadding)
                     .transition(.identity)
 
                 if hasDescription || showsLoadingPlaceholders {
-                    AnyView(immersiveDescription(
+                    immersiveDescription(
                         detail,
                         outerHorizontalPadding: immersivePageHorizontalPadding,
                         showsContent: showsDescription
-                    ))
+                    )
                     .transition(.identity)
                 }
             }
 
-            AnyView(immersiveTraits(detail))
+            immersiveTraits(detail)
                 .opacity(showsContent ? 1 : 0)
                 .allowsHitTesting(showsContent)
                 .transition(.identity)
         }
-        .frame(maxWidth: .infinity, alignment: .leading))
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func immersiveBackdrop(_ detail: 角色详细信息) -> some View {
-        GeometryReader { proxy in
-            ZStack {
-                Color.平台系统背景
-
-                if !immersiveImageURLs(for: detail).isEmpty {
-                    immersiveBackdropImageLayer(
-                        loadedImage: immersivePresentedHeroImage
-                    )
-                        .frame(width: proxy.size.width, height: proxy.size.height)
-                        .scaleEffect(沉浸封面背景层参数.缩放)
-                        .blur(radius: 沉浸封面背景层参数.模糊半径)
-                        .saturation(沉浸封面背景层参数.饱和度)
-                        .opacity(沉浸封面背景层参数.不透明度)
-
-                    ForEach(
-                        immersiveImageURLs(for: detail),
-                        id: \.absoluteString
-                    ) { url in
-                        CachedAsyncImage(
-                            url: url,
-                            contentMode: .fill,
-                            onImageLoaded: { loadedURL, image, imageSize in
-                                activateImmersiveHeroImage(
-                                    image,
-                                    for: loadedURL,
-                                    imageSize: imageSize
-                                )
-                            },
-                            onImageReady: { loadedURL in
-                                updateImmersiveTextSamples(for: loadedURL)
-                            }
-                        )
-                        .frame(width: 1, height: 1)
-                        .clipped()
-                        .opacity(0)
-                        .accessibilityHidden(true)
-                    }
-                }
-
-                Color.平台系统背景.opacity(
-                    沉浸封面背景层参数.系统背景覆盖不透明度
+        视觉小说详情沉浸背景(
+            imageURLs: immersiveImageURLs(for: detail),
+            loadedImage: immersivePresentedHeroImage,
+            loadedImageURL: immersiveLoadedHeroImageURL,
+            outgoingImage: immersiveOutgoingHeroImage,
+            outgoingImageURL: immersiveOutgoingHeroImageURL,
+            aspectRatio: nil,
+            transitionProgress: immersiveHeroImageTransitionProgress,
+            reduceMotion: reduceMotion,
+            superResolution: false,
+            imageRevision: immersiveHeroImageRevision,
+            onImageLoaded: { loadedURL, image, imageSize in
+                activateImmersiveHeroImage(
+                    image,
+                    for: loadedURL,
+                    imageSize: imageSize
                 )
+            },
+            onImageReady: { loadedURL in
+                updateImmersiveTextSamples(for: loadedURL)
             }
-            .frame(width: proxy.size.width, height: proxy.size.height)
-            .clipped()
-        }
-        .allowsHitTesting(false)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .ignoresSafeArea()
+        )
+        .equatable()
     }
 
     private func immersiveHero(
         _ detail: 角色详细信息,
         dragContext: 沉浸封面拖动上下文
     ) -> some View {
-        GeometryReader { proxy in
+        let imageURLs = immersiveImageURLs(for: detail)
+        let informationExtension = immersiveHeroInformationExtension(for: detail)
+        let transitionProgress = min(max(dragContext.progress, 0), 1)
+        let fadeOverflow: CGFloat = 72
+        let needsRestriction = shouldBlurImage(
+            sexual: detail.image?.sexual,
+            violence: detail.image?.violence
+        )
+        let isRestricted = needsRestriction && (
+            contentRestrictionMethod == .hidden || !revealImage
+        )
+
+        return GeometryReader { proxy in
             let width = proxy.size.width.isFinite
                 ? max(proxy.size.width, 0)
                 : 0
             let heroHeight = proxy.size.height.isFinite
                 ? max(proxy.size.height, 0)
                 : 0
-            let fadeOverflow: CGFloat = 72
-            let heroFrame = proxy.frame(
+            let scrollFrame = proxy.frame(
                 in: .named("ImmersiveCharacterScroll")
             )
             let samplingFrame = proxy.frame(
                 in: .named("ImmersiveCharacterSampling")
             )
-            let pullDown = heroFrame.minY.isFinite
-                ? max(heroFrame.minY, 0)
+            let pullDown = scrollFrame.minY.isFinite
+                ? max(scrollFrame.minY, 0)
                 : 0
-            let informationExtension = immersiveHeroInformationExtension(
-                for: detail
-            )
             let expandedHeroHeight = immersiveExpandedHeroHeight(
                 width: width,
                 collapsedHeight: heroHeight
-            )
-            let transitionProgress = min(
-                max(dragContext.progress, 0),
-                1
             )
             let expandedImageTopInset = max(
                 (immersiveViewportSize.height - expandedHeroHeight) / 2,
                 0
             )
-            let imageTopInset = expandedImageTopInset
+            // 展开后封面跟随内容一起下拉，不再固定在顶部
+            let imageTopInset = (expandedImageTopInset + pullDown)
                 * transitionProgress
             let layoutHeroHeight = heroHeight
                 + (expandedHeroHeight - heroHeight)
@@ -704,94 +707,116 @@ struct 角色详情: View {
                     * (1 - transitionProgress)
             let sampleImageFrame = CGRect(
                 x: samplingFrame.minX,
-                y: samplingFrame.minY - pullDown,
+                y: samplingFrame.minY,
                 width: width,
                 height: heroHeight + fadeOverflow + informationExtension
             )
-            let needsRestriction = shouldBlurImage(
-                sexual: detail.image?.sexual,
-                violence: detail.image?.violence
-            )
-            let isRestricted = needsRestriction && (
-                contentRestrictionMethod == .hidden || !revealImage
+
+            let heroKey = 视觉小说沉浸封面层键(
+                hasImage: !imageURLs.isEmpty,
+                isShowingInitialSkeleton: isShowingInitialSkeleton,
+                isExpanded: dragContext.isExpanded,
+                progress: dragContext.progress,
+                isRestricted: isRestricted,
+                contentRestrictionMethod: contentRestrictionMethod,
+                revealHeroImage: revealImage,
+                loadedImage: immersivePresentedHeroImage,
+                loadedImageURL: immersiveLoadedHeroImageURL,
+                outgoingImage: immersiveOutgoingHeroImage,
+                outgoingImageURL: immersiveOutgoingHeroImageURL,
+                imageRevision: immersiveHeroImageRevision,
+                imageTransitionProgress: immersiveHeroImageTransitionProgress,
+                aspectRatio: immersiveHeroSourceAspectRatio,
+                reduceMotion: reduceMotion,
+                isRegularWidth: horizontalSizeClass == .regular,
+                侧边栏: 侧边栏,
+                width: width,
+                heroHeight: heroHeight,
+                renderedHeight: renderedHeight,
+                descriptionExtension: informationExtension,
+                imageTopInset: imageTopInset,
+                regularTransitionStart: 0
             )
 
-            ZStack(alignment: .top) {
-                if !immersiveImageURLs(for: detail).isEmpty {
-                    沉浸封面拖动图层(
-                        isExpanded: dragContext.isExpanded,
-                        hasImage: true,
-                        progress: dragContext.progressBinding,
-                        onExpansionChanged:
-                            dragContext.onExpansionChanged,
-                        onBounceChanged: dragContext.onBounceChanged,
-                        onGestureActivityChanged:
-                            dragContext.onGestureActivityChanged,
-                        onTap: {
-                            guard isRestricted,
-                                  contentRestrictionMethod == .blurred,
-                                  canRevealImage(sexual: detail.image?.sexual) else {
-                                return
-                            }
-                            blurRevealConfirmation.request(id: "character-image") {
-                                withAnimation(.easeInOut(duration: 0.28)) {
-                                    revealImage = true
+            视觉小说沉浸封面层(key: heroKey) {
+                ZStack(alignment: .top) {
+                    if !imageURLs.isEmpty {
+                        沉浸封面拖动图层(
+                            isExpanded: dragContext.isExpanded,
+                            hasImage: true,
+                            progress: dragContext.progressBinding,
+                            onExpansionChanged:
+                                dragContext.onExpansionChanged,
+                            onBounceChanged: dragContext.onBounceChanged,
+                            onGestureActivityChanged:
+                                dragContext.onGestureActivityChanged,
+                            onTap: {
+                                guard isRestricted,
+                                      contentRestrictionMethod == .blurred,
+                                      canRevealImage(sexual: detail.image?.sexual) else {
+                                    return
+                                }
+                                blurRevealConfirmation.request(id: "character-image") {
+                                    withAnimation(.easeInOut(duration: 0.28)) {
+                                        revealImage = true
+                                    }
                                 }
                             }
+                        ) { pullProgress in
+                            immersiveHeroImagePresentation(
+                                loadedImage: immersivePresentedHeroImage,
+                                extendsThroughInformation: informationExtension > 0,
+                                width: width,
+                                heroHeight: heroHeight,
+                                renderedHeight: renderedHeight,
+                                backgroundHeight: heroHeight
+                                    + fadeOverflow
+                                    + informationExtension,
+                                imageTopInset: imageTopInset,
+                                pullProgress: pullProgress
+                            )
+                            .应用不安全内容限制(
+                                isRestricted,
+                                method: contentRestrictionMethod,
+                                blurRadius: 28
+                            )
+                            .animation(
+                                .easeInOut(duration: 0.28),
+                                value: revealImage
+                            )
                         }
-                    ) { pullProgress in
-                        immersiveHeroImagePresentation(
-                            loadedImage: immersivePresentedHeroImage,
-                            extendsThroughInformation: informationExtension > 0,
-                            width: width,
-                            heroHeight: heroHeight,
-                            renderedHeight: renderedHeight,
-                            backgroundHeight: heroHeight
-                                + fadeOverflow
-                                + informationExtension,
-                            imageTopInset: imageTopInset,
-                            pullProgress: pullProgress
+                    } else if isShowingInitialSkeleton {
+                        ZStack {
+                            Color.secondary.opacity(0.12)
+                                .mask {
+                                    LinearGradient(
+                                        stops: [
+                                            .init(color: .white, location: 0),
+                                            .init(color: .white, location: 0.58),
+                                            .init(
+                                                color: .white.opacity(0.42),
+                                                location: 0.82
+                                            ),
+                                            .init(color: .clear, location: 1)
+                                        ],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
+                                }
+                            ProgressView()
+                        }
+                        .frame(width: width, height: renderedHeight)
+                    } else {
+                        平台内容不可用视图(
+                            "无角色图像",
+                            systemImage: "person.crop.rectangle"
                         )
-                        .应用不安全内容限制(
-                            isRestricted,
-                            method: contentRestrictionMethod,
-                            blurRadius: 28
-                        )
-                        .animation(
-                            .easeInOut(duration: 0.28),
-                            value: revealImage
-                        )
+                        .frame(width: width, height: renderedHeight)
                     }
-                } else if isShowingInitialSkeleton {
-                    ZStack {
-                        Color.secondary.opacity(0.12)
-                            .mask {
-                                LinearGradient(
-                                    stops: [
-                                        .init(color: .white, location: 0),
-                                        .init(color: .white, location: 0.58),
-                                        .init(
-                                            color: .white.opacity(0.42),
-                                            location: 0.82
-                                        ),
-                                        .init(color: .clear, location: 1)
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            }
-                        ProgressView()
-                    }
-                    .frame(width: width, height: renderedHeight)
-                } else {
-                    平台内容不可用视图(
-                        "无角色图像",
-                        systemImage: "person.crop.rectangle"
-                    )
-                    .frame(width: width, height: renderedHeight)
                 }
+                .frame(width: width, height: renderedHeight)
             }
-            .frame(width: width, height: renderedHeight)
+            .equatable()
             .offset(y: -pullDown)
             .角色沉浸取样框(["image": sampleImageFrame])
         }
@@ -807,7 +832,8 @@ struct 角色详情: View {
                 pullProgress: dragContext.progress
             )
         )
-        .offset(y: -dragContext.bounceOffset)
+        // 展开后封面跟随卡片一起回弹
+        .offset(y: -dragContext.bounceOffset * (1 - min(max(dragContext.progress, 0), 1)))
     }
 
     @ViewBuilder
@@ -822,23 +848,22 @@ struct 角色详情: View {
         pullProgress: CGFloat
     ) -> some View {
         let transitionProgress = min(max(pullProgress, 0), 1)
-        let sourceAspectRatio = immersiveHeroSourceAspectRatio ?? (1 / 0.72)
-        let horizontalInset: CGFloat = horizontalSizeClass == .regular ? 48 : 32
-        let expandedWidth = max(
-            min(width - horizontalInset, heroHeight * sourceAspectRatio),
-            1
-        )
-        let expandedHeight = max(expandedWidth / sourceAspectRatio, 1)
+        let expandedSize = immersiveExpandedHeroSize(width: width, collapsedHeight: heroHeight)
         let imageWidth = width
-            + (expandedWidth - width) * transitionProgress
+            + (expandedSize.width - width) * transitionProgress
         let presentationHeight = backgroundHeight
-            + (expandedHeight - backgroundHeight) * transitionProgress
+            + (expandedSize.height - backgroundHeight) * transitionProgress
         let cornerRadius = 28 * transitionProgress
 
-        immersiveHeroImage(
-            loadedImage: loadedImage,
-            extendsThroughInformation: extendsThroughInformation,
-            revealProgress: transitionProgress
+        沉浸封面绘制.渲染(
+            immersiveHeroImage(loadedImage),
+            宽度: imageWidth,
+            高度: presentationHeight,
+            最小画布高度: backgroundHeight + 160,
+            画布宽度: width,
+            最大高度: max(backgroundHeight, expandedSize.height),
+            渐变: extendsThroughInformation ? .紧凑延伸(有侧边栏: 侧边栏.存在) : .紧凑标准,
+            展开进度: transitionProgress
         )
         .frame(width: imageWidth, height: presentationHeight)
         .padding(
@@ -857,21 +882,53 @@ struct 角色详情: View {
             )
         )
         .frame(maxWidth: .infinity, alignment: .top)
-        .offset(y: imageTopInset)
+        .offset(x: 侧边栏.居中偏移 * transitionProgress, y: imageTopInset)
         .frame(width: width, height: renderedHeight, alignment: .top)
+    }
+
+    private func immersiveExpandedHeroSize(
+        width: CGFloat,
+        collapsedHeight: CGFloat
+    ) -> CGSize {
+        沉浸封面绘制.展开尺寸(
+            宽度: width,
+            收起高度: collapsedHeight,
+            宽高比: immersiveHeroSourceAspectRatio,
+            常规宽度: horizontalSizeClass == .regular,
+            侧栏宽度: 侧边栏.宽度
+        )
     }
 
     private func immersiveExpandedHeroHeight(
         width: CGFloat,
         collapsedHeight: CGFloat
     ) -> CGFloat {
-        let sourceAspectRatio = immersiveHeroSourceAspectRatio ?? (1 / 0.72)
-        let horizontalInset: CGFloat = horizontalSizeClass == .regular ? 48 : 32
-        let expandedWidth = max(
-            min(width - horizontalInset, collapsedHeight * sourceAspectRatio),
-            1
+        immersiveExpandedHeroSize(width: width, collapsedHeight: collapsedHeight).height
+    }
+
+    private func immersiveHeroImage(_ loadedImage: Image?) -> 沉浸封面绘制.图片 {
+        let currentSource = loadedImage != nil
+            ? immersiveLoadedHeroImageURL.flatMap {
+                CachedAsyncImage.cachedHeroPlatformImage(for: $0, superResolution: false)
+            }
+            : nil
+        let outgoingSource = immersiveOutgoingHeroImage != nil
+            ? immersiveOutgoingHeroImageURL.flatMap {
+                CachedAsyncImage.cachedHeroPlatformImage(for: $0, superResolution: false)
+            }
+            : nil
+        return 沉浸封面绘制.图片(
+            当前: loadedImage,
+            淡出: immersiveOutgoingHeroImage,
+            淡入进度: immersiveHeroImageTransitionProgress,
+            宽高比: nil,
+            减弱动态效果: reduceMotion,
+            常规宽度: horizontalSizeClass == .regular,
+            当前源图: currentSource?.image.cgImage,
+            当前键: currentSource?.key,
+            淡出源图: outgoingSource?.image.cgImage,
+            淡出键: outgoingSource?.key
         )
-        return max(expandedWidth / sourceAspectRatio, 1)
     }
 
     private func immersiveHeroLayoutExtension(
@@ -886,9 +943,12 @@ struct 角色详情: View {
         let collapsedHeight = horizontalSizeClass == .regular
             ? CGFloat(420)
             : width * 0.72
+        // 封面层横向铺进侧栏，按封面层的实际宽高计算展开尺寸；卡片位置仍按内容宽度
+        let heroWidth = width + 侧边栏.宽度
+        let heroHeight = horizontalSizeClass == .regular ? CGFloat(420) : heroWidth * 0.72
         let expandedHeight = immersiveExpandedHeroHeight(
-            width: width,
-            collapsedHeight: collapsedHeight
+            width: heroWidth,
+            collapsedHeight: heroHeight
         )
         let expandedTopInset = max(
             (immersiveViewportSize.height - expandedHeight) / 2,
@@ -915,115 +975,6 @@ struct 角色详情: View {
             return hasVisibleTraits ? 284 : 164
         }
         return hasVisibleTraits ? 316 : 192
-    }
-
-    private func immersiveHeroImage(
-        loadedImage: Image?,
-        extendsThroughInformation: Bool,
-        revealProgress: CGFloat
-    ) -> some View {
-        immersiveHeroImageComposition(
-            loadedImage: loadedImage,
-            gradient: extendsThroughInformation ? .紧凑延伸 : .紧凑标准,
-            revealProgress: revealProgress
-        )
-    }
-
-    private func immersiveHeroImageComposition(
-        loadedImage: Image?,
-        gradient: 沉浸封面渐变方案,
-        revealProgress: CGFloat
-    ) -> some View {
-        let revealProgress = min(max(revealProgress, 0), 1)
-
-        return ZStack {
-            immersiveHeroImageLayer(
-                loadedImage: loadedImage,
-                revealProgress: revealProgress
-            )
-                .mask {
-                    ZStack {
-                        LinearGradient(
-                            stops: gradient.sharp.gradientStops,
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                        Color.white.opacity(revealProgress)
-                    }
-                }
-
-            immersiveHeroImageLayer(
-                loadedImage: loadedImage,
-                revealProgress: revealProgress
-            )
-                .blur(radius: gradient.mediumBlurRadius)
-                .mask {
-                    LinearGradient(
-                        stops: gradient.medium.gradientStops,
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                }
-                .opacity(1 - revealProgress)
-
-            immersiveHeroImageLayer(
-                loadedImage: loadedImage,
-                revealProgress: revealProgress
-            )
-                .blur(radius: gradient.heavyBlurRadius)
-                .mask {
-                    LinearGradient(
-                        stops: gradient.heavy.gradientStops,
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                }
-                .opacity(1 - revealProgress)
-        }
-        .compositingGroup()
-        .mask {
-            ZStack {
-                LinearGradient(
-                    stops: gradient.fade.gradientStops,
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                Color.white.opacity(revealProgress)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func immersiveHeroImageLayer(
-        loadedImage: Image?,
-        revealProgress: CGFloat
-    ) -> some View {
-        if loadedImage != nil || immersiveOutgoingHeroImage != nil {
-            ZStack {
-                if let immersiveOutgoingHeroImage {
-                    immersiveAlignedHeroImage(
-                        immersiveOutgoingHeroImage,
-                        revealProgress: revealProgress
-                    )
-                }
-
-                if let loadedImage {
-                    immersiveAlignedHeroImage(
-                        loadedImage,
-                        revealProgress: revealProgress
-                    )
-                        .opacity(immersiveHeroImageTransitionProgress)
-                        .animation(
-                            reduceMotion
-                                ? nil
-                                : .easeInOut(duration: 0.3),
-                            value: immersiveHeroImageTransitionProgress
-                        )
-                }
-            }
-        } else {
-            Color.secondary.opacity(0.12)
-        }
     }
 
     @ViewBuilder
@@ -1054,28 +1005,6 @@ struct 角色详情: View {
         } else {
             Color.secondary.opacity(0.12)
         }
-    }
-
-    private func immersiveAlignedHeroImage(
-        _ image: Image,
-        revealProgress: CGFloat
-    ) -> some View {
-        GeometryReader { proxy in
-            image
-                .resizable()
-                .aspectRatio(contentMode: .fill)
-                .frame(
-                    width: proxy.size.width,
-                    height: proxy.size.height,
-                    alignment: .top
-                )
-                .offset(
-                    y: horizontalSizeClass == .regular
-                        ? -60 * (1 - revealProgress)
-                        : 0
-                )
-        }
-        .clipped()
     }
 
     private var immersiveHeroSourceAspectRatio: CGFloat? {
@@ -1200,8 +1129,12 @@ struct 角色详情: View {
             immersiveOutgoingHeroImage = shouldCrossfade
                 ? immersiveLoadedHeroImage
                 : nil
+            immersiveOutgoingHeroImageURL = shouldCrossfade
+                ? immersiveLoadedHeroImageURL
+                : nil
             immersiveLoadedHeroImage = image
             immersiveLoadedHeroImageURL = url
+            immersiveHeroImageRevision += 1
             immersiveHeroImageTransitionProgress = shouldAnimate
                 ? 0
                 : (canPresent ? 1 : 0)
@@ -1229,6 +1162,7 @@ struct 角色详情: View {
             cleanupTransaction.disablesAnimations = true
             withTransaction(cleanupTransaction) {
                 immersiveOutgoingHeroImage = nil
+                immersiveOutgoingHeroImageURL = nil
             }
         }
     }
@@ -1309,7 +1243,7 @@ struct 角色详情: View {
             background: colorScheme == .dark ? .dark : .light,
             gradient: immersiveHeroInformationExtension(
                 for: displayedDetail
-            ) > 0 ? .紧凑延伸 : .紧凑标准,
+            ) > 0 ? .紧凑延伸(有侧边栏: 侧边栏.存在) : .紧凑标准,
             itemCounts: [
                 "traits": displayedDetail.traits?.filter {
                     !shouldHideTrait($0)
@@ -1652,11 +1586,13 @@ struct 角色详情: View {
                 Spacer(minLength: 9)
             }
 
-            if isShowingInitialSkeleton {
-                immersiveLoadingStats
-            } else {
-                immersiveStats(detail, textStyle: informationTextStyle)
-                    .沉浸详情文字阴影(informationTextStyle)
+            ZStack(alignment: .topLeading) {
+                if isShowingInitialSkeleton {
+                    immersiveLoadingStats
+                } else {
+                    immersiveStats(detail, textStyle: informationTextStyle)
+                        .沉浸详情文字阴影(informationTextStyle)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1904,7 +1840,7 @@ struct 角色详情: View {
         let hasDescription = original?.isEmpty == false
         let textStyle = immersiveMetadataTextStyle(for: "description.text")
 
-        return Group {
+        return ZStack(alignment: .topLeading) {
             if let original, !original.isEmpty {
                 HStack(alignment: .top, spacing: 10) {
                     简介预览文本视图(
@@ -1964,8 +1900,10 @@ struct 角色详情: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
+        .沉浸卡片平滑高度()
         .frame(
             maxHeight: fillsAvailableHeight ? .infinity : nil,
             alignment: .topLeading
@@ -2007,7 +1945,11 @@ struct 角色详情: View {
                 let sampleKey = "traits"
                 let textStyle = immersiveMetadataTextStyle(for: sampleKey)
 
-                FlowLayout(spacing: 8) {
+                // 和视觉小说的标签相同：提亮材质的单行胶囊，最多两行，放不下时最后是“更多”
+                let inlineLimit = horizontalSizeClass == .regular
+                    ? 沉浸详情布局.常规内联标签上限
+                    : 沉浸详情布局.紧凑内联标签上限
+                沉浸标签两行(spacing: 8, forcePlaceMoreButton: visibleTraits.count > inlineLimit) {
                     if targetLanguage.supportsAutomaticMetadataTranslation {
                         Button {
                             switchTraitTranslation()
@@ -2033,7 +1975,7 @@ struct 角色详情: View {
                     }
 
                     ForEach(
-                        Array(visibleTraits.prefix(7).enumerated()),
+                        Array(visibleTraits.prefix(inlineLimit).enumerated()),
                         id: \.element.id
                     ) { index, trait in
                         immersiveTraitCapsule(
@@ -2047,28 +1989,25 @@ struct 角色详情: View {
                             .opacity(traitsContentOpacity)
                     }
 
-                    if visibleTraits.count > 7 {
-                        Button {
-                            showAllTraits = true
-                        } label: {
+                    Button {
+                        showAllTraits = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text("更多")
+                                .font(.caption.weight(.semibold))
                             Image(systemName: "chevron.right")
-                                .font(.caption.weight(.bold))
-                                .frame(width: 12, height: 30)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
+                                .font(.caption2.weight(.bold))
+                                .frame(width: 12, height: 12)
                         }
-                        .buttonStyle(详情更多入口按钮样式())
-                        .沉浸详情文字前景色(textStyle.capsule, style: textStyle)
-                        .沉浸详情文字阴影(textStyle)
-                        .沉浸详情玻璃(
-                            resolvedImmersiveDetailAppearance,
-                            sample: textStyle.sample,
-                            fallbackTint: immersiveSystemGlassTint,
-                            in: Capsule()
-                        )
-                        .contentShape(Capsule())
-                        .accessibilityLabel("查看更多特征")
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .高透明提亮材质背景(in: Capsule())
                     }
+                    .buttonStyle(详情更多入口按钮样式())
+                    .沉浸详情文字前景色(textStyle.capsule, style: textStyle)
+                    .沉浸详情文字阴影(textStyle)
+                    .contentShape(Capsule())
+                    .accessibilityLabel("查看更多特征")
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, immersivePageHorizontalPadding)
@@ -2084,21 +2023,21 @@ struct 角色详情: View {
     ) -> some View {
         let blurred = shouldBlurTrait(trait)
 
-        return traitCapsuleContent(
-            name: displayedTraitText(trait.name),
-            groupName: displayedTraitText(trait.group_name),
-            groupColor: textStyle.capsule.opacity(0.76)
-        )
+        // 和视觉小说的标签相同：单行（名称后面是所属的组），提亮材质背景，不用液态玻璃
+        return HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Text(verbatim: displayedTraitText(trait.name))
+                .font(.caption.weight(.semibold))
+            Text(verbatim: displayedTraitText(trait.group_name))
+                .font(.caption2)
+                .opacity(0.72)
+        }
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
         .沉浸详情文字前景色(textStyle.capsule, style: textStyle)
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 11)
         .padding(.vertical, 7)
         .沉浸详情文字阴影(textStyle)
-        .沉浸详情玻璃(
-            resolvedImmersiveDetailAppearance,
-            sample: textStyle.sample,
-            fallbackTint: immersiveSystemGlassTint,
-            in: Capsule()
-        )
+        .高透明提亮材质背景(in: Capsule())
         .角色沉浸取样框([sampleKey])
         .blur(radius: blurred ? 5 : 0)
         .contentShape(Capsule())
@@ -2391,7 +2330,6 @@ struct 角色详情: View {
                     .padding()
             }
             .navigationTitle("简介")
-            .仅顶部可下拉关闭()
             .平台柔和滚动边缘(for: .top)
             .平台内联导航标题()
             .toolbar {
@@ -2426,14 +2364,13 @@ struct 角色详情: View {
     private func descriptionParticipationButton(
         style: 简介翻译参与按钮.样式
     ) -> some View {
-        if let entry = descriptionTranslationEntry {
+        if targetLanguage.需要翻译, let entry = descriptionTranslationEntry {
             简介翻译参与按钮(
                 auth: auth,
                 entry: entry,
                 targetLanguage: targetLanguage,
                 knownHasTranslation: projectDescriptionHasTranslation,
-                resolvesIndependently:
-                    descriptionTranslationMode == .automaticOnDevice,
+                resolvesIndependently: false,
                 style: style
             )
         }
@@ -2473,18 +2410,19 @@ struct 角色详情: View {
     }
 
     private var shouldOfferOnDeviceDescriptionTranslation: Bool {
-        guard manualDescription == nil,
+        guard targetLanguage.需要翻译,
+              manualDescription == nil,
               cachedManualDescription == nil else {
             return false
         }
-        return VNDB简介翻译模式.current == .automaticOnDevice
-            || cachedManualLookupIsResolved
+        return cachedManualLookupIsResolved
             || hasFinishedManualDescriptionLookup
             || manualDescriptionLookupTimedOut
     }
 
     private var shouldDisplayDescription: Bool {
-        manualDescription != nil
+        !targetLanguage.需要翻译
+            || manualDescription != nil
             || cachedManualDescription != nil
             || cachedManualLookupIsResolved
             || hasFinishedManualDescriptionLookup
@@ -2525,20 +2463,26 @@ struct 角色详情: View {
     }
 
     private func updateManualDescriptionPresentation(
-        for lookupKey: String,
+        for lookupKey: String? = nil,
         updates: () -> Void
     ) {
         var transaction = Transaction()
         transaction.animation = nil
         transaction.disablesAnimations = true
         withTransaction(transaction) {
-            manualDescriptionPresentationOpacity = 0
+            if !reduceMotion {
+                manualDescriptionPresentationOpacity = 0
+            }
             updates()
         }
 
+        guard !reduceMotion else {
+            manualDescriptionPresentationOpacity = 1
+            return
+        }
         Task { @MainActor in
             await Task.yield()
-            guard manualDescriptionLookupKey == lookupKey,
+            guard lookupKey == nil || manualDescriptionLookupKey == lookupKey,
                   shouldDisplayDescription else {
                 return
             }
@@ -2552,7 +2496,7 @@ struct 角色详情: View {
         guard manualDescription == nil else { return }
 
         if translatedDescription != nil {
-            withAnimation(.easeInOut(duration: 0.2)) {
+            updateManualDescriptionPresentation {
                 showTranslatedDescription.toggle()
             }
             return
@@ -2793,20 +2737,6 @@ struct 角色详情: View {
         )
     }
 
-    private func traitCapsuleContent(
-        name: String,
-        groupName: String,
-        groupColor: Color = .secondary
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(verbatim: name)
-                .font(.caption.weight(.semibold))
-            Text(verbatim: groupName)
-                .font(.caption2)
-                .foregroundStyle(groupColor)
-        }
-    }
-
     private var uniqueVoiceRelationships: [视觉小说声优关系] {
         var seen: Set<String> = []
         return relationships.filter {
@@ -3003,8 +2933,15 @@ struct 角色详情: View {
     private func presentLoadedDetail(_ loadedDetail: 角色详细信息) {
         guard detail != loadedDetail else { return }
 
-        guard detail != nil, !reduceMotion else {
-            detail = loadedDetail
+        let primaryLayoutMayChange = detail == nil
+            || detail?.cleanDescription != loadedDetail.cleanDescription
+        guard !primaryLayoutMayChange, !reduceMotion else {
+            var transaction = Transaction()
+            transaction.animation = nil
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                detail = loadedDetail
+            }
             return
         }
 

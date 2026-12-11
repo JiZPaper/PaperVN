@@ -74,4 +74,58 @@ struct 游玩路径统计Tests {
         let session = try decoder.decode(游玩时间段.self, from: Data(json.utf8))
         #expect(session.endedAt.timeIntervalSince(session.startedAt) == 5492)
     }
+
+    // MARK: 按天的记录（PotatoVN）
+
+    private func 天(_ date: String, _ seconds: Int, vn: String = "v17") -> 按天游玩记录 {
+        .init(id: UUID().uuidString, vn: vn, date: date, seconds: seconds, client: .init(id: "potatovn", name: "PotatoVN"))
+    }
+
+    @Test func 按天记录计入总时长和每天的柱子_但不计入每小时的柱子() {
+        let sessions = [段(时间(2, 10), 时间(2, 11))]
+        let days = [天("2026-11-02", 1800), 天("2026-11-05", 600), 天("2026-10-31", 900)]
+        #expect(游玩路径统计.总秒数(sessions, 按天: days) == 3600 + 1800 + 600 + 900)
+        let week = DateInterval(start: 时间(1, 0), end: 时间(8, 0))
+        #expect(游玩路径统计.总秒数(sessions, 按天: days, 范围: week, 日历: 日历) == 3600 + 1800 + 600)
+        let buckets = 游玩路径统计.分桶(sessions, 按天: days, 范围: week, 单位: .day, 日历: 日历)
+        #expect(buckets.map(\.秒数) == [0, 5400, 0, 0, 600, 0, 0])
+        let hours = 游玩路径统计.分桶(sessions, 按天: days, 范围: 日历.dateInterval(of: .day, for: 时间(2, 12))!, 单位: .hour, 日历: 日历)
+        #expect(hours.reduce(0) { $0 + $1.秒数 } == 3600)
+    }
+
+    @Test func 排行合并时间段和按天记录() {
+        let range = DateInterval(start: 时间(1, 0), end: 时间(8, 0))
+        let ranking = 游玩路径统计.作品排行(
+            [段(时间(1, 10), 时间(1, 11), vn: "v1")],
+            按天: [天("2026-11-03", 7200, vn: "v2"), 天("2026-11-04", 1800, vn: "v1")],
+            范围: range, 日历: 日历
+        )
+        #expect(ranking.map(\.vn) == ["v2", "v1"])
+        #expect(ranking.map(\.秒数) == [7200, 5400])
+    }
+
+    @Test func 旧缓存没有按天记录也能解码() throws {
+        let value = try JSONDecoder().decode(游玩路径内容.self, from: Data(#"{"sessions":[],"apps":[]}"#.utf8))
+        #expect(value.days.isEmpty)
+    }
+
+    @Test func PotatoVN的VNDB编号与Bangumi反查() {
+        let lookup: (归属: [Int: String], 条目: [Int: [String]]) = ([10: "v5"], [20: ["v6"], 30: ["v7", "v8"]])
+        #expect(PotatoVN连接.VNDB编号(vndbId: "17", bgmId: nil, 反查: lookup) == "v17")
+        #expect(PotatoVN连接.VNDB编号(vndbId: "v17", bgmId: "20", 反查: lookup) == "v17")
+        #expect(PotatoVN连接.VNDB编号(vndbId: "", bgmId: "10", 反查: lookup) == "v5")
+        #expect(PotatoVN连接.VNDB编号(vndbId: nil, bgmId: "20", 反查: lookup) == "v6")
+        #expect(PotatoVN连接.VNDB编号(vndbId: nil, bgmId: "30", 反查: lookup) == nil)
+        #expect(PotatoVN连接.VNDB编号(vndbId: "r123", bgmId: nil, 反查: lookup) == nil)
+    }
+
+    @Test func PotatoVN服务器地址() throws {
+        #expect(try PotatoVN连接.规范地址(" 192.168.1.10:8080/ ").absoluteString == "http://192.168.1.10:8080")
+        #expect(try PotatoVN连接.规范地址("https://pvn.example.com/api").absoluteString == "https://pvn.example.com/api")
+        #expect(PotatoVN连接.允许明文(try PotatoVN连接.规范地址("192.168.1.10:8080")))
+        #expect(PotatoVN连接.允许明文(try PotatoVN连接.规范地址("nas.local:8080")))
+        #expect(PotatoVN连接.允许明文(try PotatoVN连接.规范地址("nas:8080")))
+        #expect(!PotatoVN连接.允许明文(try PotatoVN连接.规范地址("pvn.example.com")))
+        #expect(throws: PotatoVN错误.self) { try PotatoVN连接.规范地址("http://") }
+    }
 }

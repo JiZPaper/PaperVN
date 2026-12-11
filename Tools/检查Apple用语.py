@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""按 docs/Apple用语术语表.md 检查 PaperVN 所有界面字符串（Localizable.xcstrings），七种语言都查。
+"""按 ../资料/笔记/Apple用语术语表.md 检查 PaperVN 所有界面字符串（Localizable.xcstrings），七种语言都查。
 
 规则来自术语表；术语表的依据是 Tools/提取Apple系统用语.py 存档的 iOS 与 macOS 系统字符串，以 iOS 为准。
 每条规则写明“用这个”和“不用这个”，命中的都列出来，由人判断要不要改：
 同一个字在别的意思里可能是对的（例如“存储空间”的“存储”），第三方网站的菜单路径也照原网站写。
 
 用法：
-  python3 Tools/检查Apple用语.py [PaperVN/Localizable.xcstrings] [--输出 报告.md] [--含过时]
+  python3 Tools/检查Apple用语.py [Localizations/Localizable.xcstrings] [--输出 报告.md] [--含过时]
     默认跳过已经不用的（stale）字符串；报告默认打印到终端
 """
 
@@ -24,7 +24,7 @@ LATIN = r"(?:[A-Za-z0-9]|%(?:\d+\$)?(?:@|l{0,2}d))"
 # (语言, 正则, 用这个, 说明)。正则命中的就是“不用这个”的写法。
 RULES = [
     # 简体中文：用词
-    ("zh-Hans", r"全部(?=[一-鿿])(?!使用|免费)", "所有（+名词）", "“全部”只单独作筛选项或作副词"),
+    ("zh-Hans", r"全部(?=[一-鿿])(?!使用|免费|清除|标记)", "所有（+名词）", "“全部”只单独作筛选项或作副词"),
     ("zh-Hans", r"点击|单击|点按", "轻点", ""),
     ("zh-Hans", r"长按", "按住", ""),
     ("zh-Hans", r"复制", "拷贝", ""),
@@ -45,6 +45,10 @@ RULES = [
     ("zh-Hans", r"标签栏|标签页栏", "Tab栏", ""),
     ("zh-Hans", r"播出表", "放送表", ""),
     ("zh-Hans", r"^(打开|关闭|启用|停用)(此功能)?后", "直接写效果", "说明文字不写“打开后……”"),
+    ("zh-Hans", r"Spotlight|屏幕截图|首选语言|排序依据|解除静音", "聚焦／截屏／偏好语言／排序方式／取消静音", "系统搜索、截图和控件名称"),
+    ("ja", r"ユーザー名", "ユーザ名", ""),
+    ("ja", r"サーバー", "サーバ", "网络连接；Discord服务器沿用第三方名称"),
+    ("zh-Hant", r"螢幕截圖", "截圖", ""),
     # 简体中文：标点与格式
     ("zh-Hans", rf"{CJK} {LATIN}|{LATIN} {CJK}", "中文与西文、数字之间不加空格", ""),
     ("zh-Hans", r"\.\.\.", "…", ""),
@@ -74,7 +78,7 @@ RULES = [
     ("ko", r"\.\.\.", "…", ""),
     # Deutsch
     ("de", r"„[^“”]*”|[“”][^„]*?[“”]", "„…“", ""),
-    ("de", r"[^\s (]…", "前面加不换行空格：Optionen …", ""),
+    ("de", r"(?<=[^ (])…", "前面加不换行空格：Optionen …", ""),
     ("de", r"\.\.\.", "…", ""),
     ("de", r"\"", "„…“", ""),
     # Polski
@@ -112,18 +116,27 @@ def strings(catalog, include_stale):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("catalog", nargs="?", default=str(pathlib.Path(__file__).resolve().parents[1] / "PaperVN/Localizable.xcstrings"))
+    parser.add_argument("catalog", nargs="?", default=str(pathlib.Path(__file__).resolve().parents[1] / "Localizations/Localizable.xcstrings"))
     parser.add_argument("--输出")
     parser.add_argument("--含过时", action="store_true")
     arguments = parser.parse_args()
     catalog = json.loads(pathlib.Path(arguments.catalog).read_text(encoding="utf-8"))
     texts = strings(catalog, arguments.含过时)
 
+    # Mac 指针操作、Mac 专用错误提示和第三方名称有独立用词。
+    exceptions = {
+        ("辅助点按", "zh-Hans", "辅助点按", "点按"),
+        ("再次点按以解除模糊", "zh-Hans", "再次点按以解除模糊", "点按"),
+        ("无法载入", "zh-Hans", "无法载入", "载入"),
+        ("Discord服务器", "ja", "Discordサーバー", "サーバー"),
+    }
     hits = collections.defaultdict(list)
     for language, pattern, use, note in RULES:
         regex = re.compile(pattern)
         for key, text_language, text in texts:
             if text_language == language and (match := regex.search(text)):
+                if (key, language, text, match.group(0)) in exceptions:
+                    continue
                 hits[(language, pattern, use, note)].append((key, text, match.group(0)))
 
     lines = [f"# Apple用语检查", "", f"检查了 {len({k for k, _, _ in texts})} 个字符串（{len(texts)} 条译文）。"

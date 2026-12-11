@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 
 /// “为你推荐”的动画、漫画与轻小说模型（`PaperVNWorkRecommendation.pvwr`，预装在 App 里）。
@@ -50,6 +51,10 @@ nonisolated struct 作品推荐模型: Sendable {
     let 入口: [Int32: Int32]
     /// 召回之后的精排；模型里没有时按召回分数排序。
     let 精排: 作品推荐精排?
+    /// 启动载入时一次性预计算好的类型表、向量长度缩放因子与标准化热度，避免每次打开详情页重复扫 6.7 万条。
+    let 类型表: [作品类型?]
+    let 向量长度倒数幂: [Float]
+    let 标准化热度: [Float]?
 }
 
 nonisolated enum 作品推荐模型错误: LocalizedError {
@@ -183,7 +188,24 @@ nonisolated extension 作品推荐模型 {
             }
         }
         入口 = entries
-        精排 = 作品推荐精排(文件: file.reranker, 统计: file.itemStats, 向量: vectors, count: count, k: k)
+        let reranker = 作品推荐精排(文件: file.reranker, 统计: file.itemStats, 向量: vectors, count: count, k: k)
+        精排 = reranker
+        let parsedKinds = file.keys.map(Self.类型(of:))
+        类型表 = parsedKinds
+        var invNormPow = [Float](repeating: 1, count: count)
+        vectors.withUnsafeBufferPointer { ptr in
+            guard let base = ptr.baseAddress else { return }
+            for i in 0..<count {
+                var sumSq: Float = 0
+                vDSP_svesq(base + i * k, 1, &sumSq, vDSP_Length(k))
+                invNormPow[i] = 1 / pow(sumSq.squareRoot() + 1e-9, 相关推荐参数.向量长度指数)
+            }
+        }
+        向量长度倒数幂 = invNormPow
+        let recommendableFlags = file.recommendable.map { $0 != 0 }
+        标准化热度 = reranker.map {
+            Self.按类型标准化($0.热度, kinds: parsedKinds, recommendable: recommendableFlags)
+        }
     }
 
     /// [[下标, 权重, …]] → 偏移、下标、权重三个平铺数组。
@@ -393,14 +415,16 @@ nonisolated extension 作品推荐模型 {
 
         let count = 编号.count
         var scores = [Float](repeating: 0, count: count)
+        vDSP_mmul(
+            向量, 1,
+            userVector, 1,
+            &scores, 1,
+            vDSP_Length(count),
+            1,
+            vDSP_Length(k)
+        )
         var absoluteSum: Float = 0
-        for i in 0..<count {
-            var dot: Float = 0
-            let base = i * k
-            for a in 0..<k { dot += 向量[base + a] * userVector[a] }
-            scores[i] = dot
-            absoluteSum += abs(dot)
-        }
+        vDSP_svemg(scores, 1, &absoluteSum, vDSP_Length(count))
         // 相似作品与作品间社区推荐的加成，都缩放到和协同分相当的量级；返回 0–1 的加成（精排的特征）
         let collaborative = scores
         let scale = absoluteSum / Float(count)
@@ -475,20 +499,39 @@ nonisolated extension 作品推荐模型 {
         return result
     }
 
+    /// 资料库的标准化偏好快照（可跨详情页复用，避免每次打开详情页重复做 ALS Cholesky 求解与 1280 万次点积）。
+    struct 资料库偏好快照: Sendable {
+        let 偏好分数: [Float]
+        let 资料库行: Set<Int>
+        let 资料库系列: Set<Int32>
+    }
+
+    func 计算资料库偏好快照(资料库 feedback: [作品推荐反馈]) -> 资料库偏好快照? {
+        guard let recall = 召回(资料库: feedback) else { return nil }
+        let normalized = Self.按类型标准化(recall.scores, kinds: 类型表, recommendable: 可推荐)
+        return 资料库偏好快照(
+            偏好分数: normalized,
+            资料库行: Set(recall.rows),
+            资料库系列: recall.librarySeries
+        )
+    }
+
     /// 每部作品对这个资料库的推荐分数（协同分数加社区推荐加成），每类在可推荐作品上分别标准化，按 `编号` 的顺序。
     /// 搜索按相关程度排序时用它调整没有把握的结果。资料库没有任何一部作品在模型里时返回 nil。
     func 偏好分数(资料库 feedback: [作品推荐反馈]) -> [Float]? {
-        guard let recall = 召回(资料库: feedback) else { return nil }
-        let kinds = 编号.map(Self.类型(of:))
-        return 按类型标准化(recall.scores, kinds: kinds)
+        计算资料库偏好快照(资料库: feedback)?.偏好分数
     }
 
     /// 每类在可推荐作品上分别减去平均值、除以标准差。
-    private func 按类型标准化(_ values: [Float], kinds: [作品类型?]) -> [Float] {
+    private static func 按类型标准化(
+        _ values: [Float],
+        kinds: [作品类型?],
+        recommendable: [Bool]
+    ) -> [Float] {
         var result = [Float](repeating: 0, count: values.count)
         for type in 作品类型.allCases {
             var sum: Double = 0, squares: Double = 0, n = 0
-            for i in values.indices where 可推荐[i] && kinds[i] == type {
+            for i in values.indices where recommendable[i] && kinds[i] == type {
                 let value = Double(values[i])
                 sum += value; squares += value * value; n += 1
             }
@@ -501,6 +544,10 @@ nonisolated extension 作品推荐模型 {
             }
         }
         return result
+    }
+
+    private func 按类型标准化(_ values: [Float], kinds: [作品类型?]) -> [Float] {
+        Self.按类型标准化(values, kinds: kinds, recommendable: 可推荐)
     }
 
     /// 作品所属的企划（同一系列的各部作品、外传与改编，见构建脚本的系列划分）：编号 → 系列号，不在模型里的不包含。
@@ -540,56 +587,77 @@ nonisolated extension 作品推荐模型 {
         资料库 feedback: [作品推荐反馈],
         类型 type: 作品类型,
         包含成人内容: Bool,
-        数量 limit: Int
+        数量 limit: Int,
+        已缓存偏好: 资料库偏好快照? = nil
     ) -> [作品推荐分数] {
         guard let seed = candidates.lazy.compactMap({ 下标[$0.lowercased()] }).first else { return [] }
         let k = 维数
         let count = 编号.count
-        let kinds = 编号.map(Self.类型(of:))
+        let kinds = 类型表
         let seedBase = seed * k
         var similarity = [Float](repeating: 0, count: count)
-        for i in 0..<count where kinds[i] == type {
-            let base = i * k
-            var dot: Float = 0, norm: Float = 0
-            for a in 0..<k {
-                let value = 向量[base + a]
-                dot += value * 向量[seedBase + a]
-                norm += value * value
+        var simSum: Double = 0
+        var simSquares: Double = 0
+        var simN = 0
+        向量.withUnsafeBufferPointer { ptr in
+            guard let base = ptr.baseAddress else { return }
+            let seedPtr = base + seedBase
+            for i in 0..<count where kinds[i] == type {
+                var dot: Float = 0
+                vDSP_dotpr(base + i * k, 1, seedPtr, 1, &dot, vDSP_Length(k))
+                let s = dot * 向量长度倒数幂[i]
+                similarity[i] = s
+                if 可推荐[i] {
+                    let d = Double(s)
+                    simSum += d
+                    simSquares += d * d
+                    simN += 1
+                }
             }
-            similarity[i] = dot / pow(norm.squareRoot() + 1e-9, 相关推荐参数.向量长度指数)
         }
 
         var total = [Float](repeating: 0, count: count)
-        func 加上标准化(_ values: [Float], 权重 weight: Float) {
-            for (i, value) in 按类型标准化(values, kinds: kinds).enumerated() { total[i] += weight * value }
+        if simN > 0 {
+            let mean = simSum / Double(simN)
+            let deviation = (simSquares / Double(simN) - mean * mean).squareRoot()
+            let factor = 1 / Float(deviation > 1e-9 ? deviation : 1)
+            let meanF = Float(mean)
+            if let normPop = 标准化热度 {
+                let popW = 相关推荐参数.热度权重
+                for i in 0..<count where kinds[i] == type {
+                    total[i] = (similarity[i] - meanF) * factor + popW * normPop[i]
+                }
+            } else {
+                for i in 0..<count where kinds[i] == type {
+                    total[i] = (similarity[i] - meanF) * factor
+                }
+            }
+        } else if let normPop = 标准化热度 {
+            let popW = 相关推荐参数.热度权重
+            for i in 0..<count where kinds[i] == type {
+                total[i] = popW * normPop[i]
+            }
         }
-        加上标准化(similarity, 权重: 1)
-        if let popularity = 精排?.热度 {
-            加上标准化(popularity, 权重: 相关推荐参数.热度权重)
-        }
+
         let start = Int(相关偏移[seed]), end = Int(相关偏移[seed + 1])
         if let maximum = 相关权重[start..<end].max(), maximum > 0 {
             for position in start..<end {
                 total[Int(相关下标[position])] += 相关推荐参数.社区权重 * 相关权重[position] / maximum
             }
         }
-        var libraryRows: Set<Int> = []
-        var librarySeries: Set<Int32> = []
-        let recall = 召回(资料库: feedback)
-        if let recall {
-            libraryRows = Set(recall.rows)
-            librarySeries = recall.librarySeries
-        }
+        let snapshot = 已缓存偏好 ?? (feedback.isEmpty ? nil : 计算资料库偏好快照(资料库: feedback))
+        let libraryRows = snapshot?.资料库行 ?? []
+        let librarySeries = snapshot?.资料库系列 ?? []
 
         var pool: [(index: Int, type: 作品类型, score: Float)] = []
+        pool.reserveCapacity(1024)
         for i in 0..<count where 可推荐[i] && kinds[i] == type {
             guard 系列[i] != 系列[seed], !libraryRows.contains(i), !librarySeries.contains(系列[i]) else { continue }
             pool.append((i, type, total[i]))
         }
         pool.sort { $0.score != $1.score ? $0.score > $1.score : $0.index < $1.index }
         // 有资料库时只在和这部作品最像的前几部里按偏好微调顺序，偏好不能把不像的作品拉进来
-        if let recall {
-            let preference = 按类型标准化(recall.scores, kinds: kinds)
+        if let preference = snapshot?.偏好分数 {
             let limitValue = 相关推荐参数.资料库上限
             pool = Array(pool.prefix(相关推荐参数.资料库候选数)).map {
                 ($0.index, $0.type, $0.score + 相关推荐参数.资料库权重 * min(max(preference[$0.index], -limitValue), limitValue))

@@ -2,7 +2,44 @@ import Foundation
 import Testing
 @testable import PaperVN
 
+@MainActor
 struct Today推荐内容Tests {
+    @Test
+    func Paper账户投稿可以没有VNDB用户ID() throws {
+        let item = try JSONDecoder().decode(Today推荐项目.self, from: Data(#"""
+        {
+          "submissionNumber": 7,
+          "vndbID": null,
+          "vndbUsername": null,
+          "nickname": "Paper",
+          "vnID": "v7",
+          "vnTitle": "月姬",
+          "description": "推荐正文",
+          "title": "推广文本",
+          "defaultLanguage": "zh-Hans",
+          "submissionTranslations": null,
+          "visualNovelImage": null,
+          "submittedAt": "2026-11-30T12:00:00.000Z",
+          "status": "pending",
+          "displayDate": null,
+          "reviewNote": null
+        }
+        """#.utf8))
+
+        #expect(item.vndbID == nil)
+        #expect(item.vnID == "v7")
+        #expect(item.status == .pending)
+    }
+
+    @Test
+    func 旧投稿的取消状态仍可读取() throws {
+        let status = try JSONDecoder().decode(
+            Today推荐状态.self,
+            from: Data(#""cancelled""#.utf8)
+        )
+        #expect(status == .canceled)
+    }
+
     @Test
     func 填写语言跟随App界面并区分中文脚本() {
         let samples: [(String, Today推荐语言)] = [
