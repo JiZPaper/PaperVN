@@ -14,6 +14,4 @@ nonisolated enum 作品类型显示设置 {
         Set(作品类型.allCases.filter { 已启用($0, defaults: defaults) })
     }
 
-    /// 视觉小说的角色、会社、制作人员、发行版本都来自 VNDB，随视觉小说一起开关。
-    static var 视觉小说已启用: Bool { 已启用(.visualNovel) }
 }

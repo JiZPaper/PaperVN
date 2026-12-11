@@ -3,7 +3,7 @@ import Foundation
 
 /// 游玩路径：用户什么时候玩了哪部视觉小说。由第三方模拟器或管理软件登录 Paper账户后通过 Hiro API 传入，
 /// 在 PaperVN 中运行视觉小说的时间也会传入（`视觉小说游玩记录`）。只保存在 Paper账户中；手动更改由传入数据的 App 负责。
-/// 服务器在 deploy/vps/papervn-account.mjs，字段名两边保持一致。
+/// 服务器在 PaperVN服务/deploy/vps/papervn-account.mjs，字段名两边保持一致。
 nonisolated struct 游玩时间段: Codable, Identifiable, Hashable, Sendable {
     nonisolated struct 来源: Codable, Hashable, Sendable {
         let id: String
@@ -25,9 +25,41 @@ nonisolated struct 已授权App: Codable, Identifiable, Hashable, Sendable {
     let lastUsedAt: Date
 }
 
+/// 只知道某天玩了多久的记录（PotatoVN 同步服务器只存每天的分钟数）。计入时长，但不知道是一天中的什么时候。
+nonisolated struct 按天游玩记录: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    let vn: String
+    /// 来源所在时区的日历日期，例如 2026-11-10
+    let date: String
+    let seconds: Int
+    let client: 游玩时间段.来源
+
+    /// 这一天在给定日历中的开始时刻。
+    func 开始(_ calendar: Calendar) -> Date? {
+        let parts = date.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        return calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
+    }
+}
+
 nonisolated struct 游玩路径内容: Codable, Sendable {
     var sessions: [游玩时间段]
+    var days: [按天游玩记录] = []
     var apps: [已授权App]
+
+    init(sessions: [游玩时间段], days: [按天游玩记录] = [], apps: [已授权App]) {
+        self.sessions = sessions
+        self.days = days
+        self.apps = apps
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        sessions = try container.decode([游玩时间段].self, forKey: .sessions)
+        // 旧服务器和旧缓存没有 days
+        days = try container.decodeIfPresent([按天游玩记录].self, forKey: .days) ?? []
+        apps = try container.decode([已授权App].self, forKey: .apps)
+    }
 }
 
 nonisolated enum 游玩路径周期: String, CaseIterable, Identifiable, Sendable {
@@ -84,29 +116,51 @@ nonisolated enum 游玩路径统计 {
         return result
     }
 
-    static func 总秒数(_ sessions: [游玩时间段]) -> TimeInterval {
-        合并区间(sessions).reduce(0) { $0 + $1.duration }
+    /// 按天记录和时间段来自不同的设备，直接相加。
+    static func 总秒数(_ sessions: [游玩时间段], 按天 days: [按天游玩记录] = []) -> TimeInterval {
+        合并区间(sessions).reduce(0) { $0 + $1.duration } + days.reduce(0) { $0 + TimeInterval($1.seconds) }
     }
 
-    /// 范围内的总时长，跨出范围的部分不计。
-    static func 总秒数(_ sessions: [游玩时间段], 范围 range: DateInterval) -> TimeInterval {
+    /// 范围内的总时长，跨出范围的部分不计。按天的记录看那一天是否在范围内。
+    static func 总秒数(
+        _ sessions: [游玩时间段],
+        按天 days: [按天游玩记录] = [],
+        范围 range: DateInterval,
+        日历 calendar: Calendar = .current
+    ) -> TimeInterval {
         合并区间(sessions).reduce(0) { $0 + ($1.intersection(with: range)?.duration ?? 0) }
+            + 范围内按天(days, 范围: range, 日历: calendar).reduce(0) { $0 + TimeInterval($1.记录.seconds) }
+    }
+
+    static func 范围内按天(
+        _ days: [按天游玩记录],
+        范围 range: DateInterval,
+        日历 calendar: Calendar
+    ) -> [(记录: 按天游玩记录, 开始: Date)] {
+        days.compactMap { day in
+            guard let start = day.开始(calendar), start >= range.start, start < range.end else { return nil }
+            return (day, start)
+        }
     }
 
     /// 把范围分成等长的桶（按日历），每桶的游玩秒数。没有玩的桶也会返回，秒数为 0。
+    /// 按天的记录只在每桶至少一天时计入（不知道是哪个小时玩的）。
     static func 分桶(
         _ sessions: [游玩时间段],
+        按天 days: [按天游玩记录] = [],
         范围 range: DateInterval,
         单位 unit: Calendar.Component,
         日历 calendar: Calendar
     ) -> [时长分桶] {
         let merged = 合并区间(sessions)
+        let dayItems = unit == .hour ? [] : 范围内按天(days, 范围: range, 日历: calendar)
         var result: [时长分桶] = []
         var start = range.start
         while start < range.end {
             guard let next = calendar.date(byAdding: unit, value: 1, to: start), next > start else { break }
             let bucket = DateInterval(start: start, end: min(next, range.end))
             let seconds = merged.reduce(0) { $0 + ($1.intersection(with: bucket)?.duration ?? 0) }
+                + dayItems.reduce(0) { $0 + ($1.开始 >= bucket.start && $1.开始 < bucket.end ? TimeInterval($1.记录.seconds) : 0) }
             result.append(.init(开始: start, 秒数: seconds))
             start = next
         }
@@ -138,9 +192,16 @@ nonisolated enum 游玩路径统计 {
     }
 
     /// 周期内玩过的作品，时长从多到少。
-    static func 作品排行(_ sessions: [游玩时间段], 范围 range: DateInterval) -> [(vn: String, 秒数: TimeInterval)] {
-        Dictionary(grouping: sessions, by: \.vn)
-            .map { (vn: $0.key, 秒数: 总秒数($0.value, 范围: range)) }
+    static func 作品排行(
+        _ sessions: [游玩时间段],
+        按天 days: [按天游玩记录] = [],
+        范围 range: DateInterval,
+        日历 calendar: Calendar = .current
+    ) -> [(vn: String, 秒数: TimeInterval)] {
+        let sessionGroups = Dictionary(grouping: sessions, by: \.vn)
+        let dayGroups = Dictionary(grouping: days, by: \.vn)
+        return Set(sessionGroups.keys).union(dayGroups.keys)
+            .map { (vn: $0, 秒数: 总秒数(sessionGroups[$0] ?? [], 按天: dayGroups[$0] ?? [], 范围: range, 日历: calendar)) }
             .filter { $0.秒数 > 0 }
             .sorted { $0.秒数 != $1.秒数 ? $0.秒数 > $1.秒数 : $0.vn < $1.vn }
     }
@@ -183,6 +244,7 @@ final class 游玩路径中心: ObservableObject {
     private init() {}
 
     var 时间段: [游玩时间段] { 内容.sessions }
+    var 按天: [按天游玩记录] { 内容.days }
     var 已授权: [已授权App] { 内容.apps }
 
     /// 登录了 Paper账户，并且有 App 已连接或传入过数据。否则显示提示，告诉用户去哪里传入。
@@ -190,11 +252,15 @@ final class 游玩路径中心: ObservableObject {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-PlayHistorySample") { return true }
         #endif
-        return PaperAccount账户.shared.isLoggedIn && (!内容.apps.isEmpty || !内容.sessions.isEmpty)
+        return PaperAccount账户.shared.isLoggedIn && (!内容.apps.isEmpty || !内容.sessions.isEmpty || !内容.days.isEmpty)
     }
 
     func 时间段(作品 vnID: String) -> [游玩时间段] {
         内容.sessions.filter { $0.vn == vnID }
+    }
+
+    func 按天(作品 vnID: String) -> [按天游玩记录] {
+        内容.days.filter { $0.vn == vnID }
     }
 
     func 刷新(强制: Bool = false) async {
@@ -211,6 +277,8 @@ final class 游玩路径中心: ObservableObject {
             return
         }
         if 当前账户 != accountID { 加载缓存(accountID) }
+        // 连接了 PotatoVN 时顺便读取新的游玩时间；局域网不可用也不影响读取 Paper账户
+        PotatoVN连接.shared.需要时同步()
         if !强制, let 上次刷新, Date.now.timeIntervalSince(上次刷新) < 刷新间隔 { return }
         if let 刷新任务 {
             await 刷新任务.value
@@ -253,7 +321,7 @@ final class 游玩路径中心: ObservableObject {
     private func 加载缓存(_ accountID: String) {
         当前账户 = accountID
         上次刷新 = nil
-        if let data = try? Data(contentsOf: Self.缓存地址(accountID)),
+        if let data = try? 本地数据加密.读取缓存(Self.缓存地址(accountID)),
            let value = try? JSONDecoder().decode(游玩路径内容.self, from: data) {
             内容 = value
             已加载 = true
@@ -267,7 +335,7 @@ final class 游玩路径中心: ObservableObject {
         let url = Self.缓存地址(accountID)
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         guard let data = try? JSONEncoder().encode(value) else { return }
-        try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try? 本地数据加密.写入缓存(data, 到: url)
     }
 
     private static func 缓存地址(_ accountID: String) -> URL {
@@ -293,7 +361,19 @@ final class 游玩路径中心: ObservableObject {
             ))
         }
         let app = 已授权App(id: client.id, name: client.name, connectedAt: today, lastUsedAt: today)
-        return 游玩路径内容(sessions: sessions.filter { $0.endedAt > $0.startedAt }, apps: [app])
+        let potato = 游玩时间段.来源(id: "potatovn", name: "PotatoVN")
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        let days: [按天游玩记录] = stride(from: 1, to: 60, by: 4).compactMap { offset in
+            guard let day = calendar.date(byAdding: .day, value: -offset, to: today) else { return nil }
+            return 按天游玩记录(
+                id: UUID().uuidString, vn: "v11", date: formatter.string(from: day),
+                seconds: 3600 + (offset * 41 % 120) * 60, client: potato
+            )
+        }
+        return 游玩路径内容(sessions: sessions.filter { $0.endedAt > $0.startedAt }, days: days, apps: [app])
     }
     #endif
 }

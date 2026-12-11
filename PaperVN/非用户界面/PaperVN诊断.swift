@@ -3,7 +3,11 @@ import Network
 import Observation
 import os
 import StoreKit
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// 诊断信息的一项。标题和值是收集时按用户的语言写好的文字：用户在 App 里看到的就是提交的内容。
 nonisolated struct 诊断项: Codable, Hashable, Identifiable, Sendable {
@@ -119,7 +123,7 @@ final class PaperVN诊断程序 {
             ?? withUnsafeBytes(of: &system.machine) { bytes in
                 String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
             }
-        let device = UIDevice.current
+        let 系统 = "\(平台.系统名称) \(平台.系统版本)"
         let freeSpace = (try? URL.homeDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
             .volumeAvailableCapacityForImportantUsage
         let thermal: (String, 诊断项.状态) = switch ProcessInfo.processInfo.thermalState {
@@ -131,7 +135,7 @@ final class PaperVN诊断程序 {
         }
         return 诊断分组(id: "device", title: String(localized: "设备"), items: [
             诊断项(id: "model", title: String(localized: "型号"), value: model),
-            诊断项(id: "system", title: String(localized: "系统"), value: "\(device.systemName) \(device.systemVersion)"),
+            诊断项(id: "system", title: String(localized: "系统"), value: 系统),
             诊断项(id: "memory", title: String(localized: "内存"), value: 大小(Int64(ProcessInfo.processInfo.physicalMemory))),
             诊断项(
                 id: "freeSpace", title: String(localized: "可用空间"), value: freeSpace.map(大小) ?? "—",
@@ -155,7 +159,7 @@ final class PaperVN诊断程序 {
         } else if path.usesInterfaceType(.cellular) {
             connection = String(localized: "蜂窝网络")
         } else if path.usesInterfaceType(.wiredEthernet) {
-            connection = String(localized: "有线网络")
+            connection = String(localized: "以太网")
         } else {
             connection = String(localized: "其他")
         }
@@ -284,8 +288,6 @@ final class PaperVN诊断程序 {
             mapItems.append(诊断项(id: "workMap.lastResult", title: String(localized: "作品映射更新状态"), value: result))
         }
         return 诊断分组(id: "data", title: String(localized: "数据文件"), items: mapItems + [
-            诊断项(id: "calibration", title: String(localized: "作品匹配校准表"),
-                 value: 作品匹配校准.shared.校准表版本?.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) ?? "—"),
             诊断项(id: "titleOverrides", title: String(localized: "作品标题"),
                  value: 作品标题覆盖.shared.版本?.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) ?? "—"),
             诊断项(id: "smartSearch", title: String(localized: "智能搜索模型"),

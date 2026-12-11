@@ -181,6 +181,7 @@ struct 资料库更改: Codable, Identifiable, Hashable {
 }
 
 /// 一部作品在两份资料库之间的差异。只比较用户自己记录的内容（状态、评分、进度、日期与备注），
+/// 赛博仓鼠模式的收集记录不算更改：不进“最近更改”，也不更新修改时间。
 /// 封面、平均评分这些随平台更新的信息不算更改。
 struct 资料库差异项: Codable, Identifiable, Hashable {
     enum 种类: Hashable { case 新增, 删除, 修改 }
@@ -308,15 +309,16 @@ final class 资料库更改记录: ObservableObject {
         待记录任务?.cancel()
         待记录原因 = nil
         let directory = Self.目录(owner)
-        if let data = try? Data(contentsOf: directory.appending(path: "changes.json")),
-           let value = try? 资料库快照.解码器().decode([资料库更改].self, from: data) {
+        if let value = try? 本地数据加密.读取([资料库更改].self, 从: directory.appending(path: "changes.json"), 解码器: 资料库快照.解码器()) {
             更改 = value.reversed()
             最新条目 = 读取快照("latest.zlib")?.entries ?? entries
         } else {
+            guard 本地数据加密.可用 else { 已载入 = false; return }
             更改 = 迁移旧记录().reversed()
             最新条目 = entries
             保存()
         }
+        资料库更改历史.shared.首次导入(owner: owner, 更改: 全部更改)
     }
 
     func 重置() {
@@ -360,6 +362,11 @@ final class 资料库更改记录: ObservableObject {
         let entries = 本地资料库.shared.条目
         let differences = 资料库差异项.比较(之前: 最新条目, 之后: entries)
         最新条目 = entries
+
+        // 更改历史永久保存，回退也记下（统计按前后差值算，回退会抵消掉）；合并其他设备的更改由对方的设备记录
+        if reason != .云端同步 {
+            资料库更改历史.shared.记录(differences, 原因: reason, owner: owner)
+        }
 
         guard !differences.isEmpty, reason.记录更改 else {
             保存()
@@ -565,20 +572,27 @@ final class 资料库更改记录: ObservableObject {
         let directory = Self.目录(owner)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         if let data = try? 资料库快照.编码器().encode(全部更改) {
-            try? data.write(to: directory.appending(path: "changes.json"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try? 本地数据加密.写入(data, 到: directory.appending(path: "changes.json"))
         }
         let snapshot = 资料库快照(owner: owner, createdAt: .now, reason: nil, appVersion: 资料库快照.当前App版本, entries: 最新条目)
         if let json = try? 资料库快照.编码器().encode(snapshot),
            let data = try? (json as NSData).compressed(using: .zlib) as Data {
-            try? data.write(to: directory.appending(path: "latest.zlib"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try? 本地数据加密.写入(data, 到: directory.appending(path: "latest.zlib"))
         }
     }
 
     private func 读取快照(_ file: String) -> 资料库快照? {
-        guard let owner = 所有者, !file.isEmpty,
-              let data = try? Data(contentsOf: Self.目录(owner).appending(path: file)),
-              let json = try? (data as NSData).decompressed(using: .zlib) as Data else { return nil }
-        return try? 资料库快照.解码器().decode(资料库快照.self, from: json)
+        guard let owner = 所有者, !file.isEmpty else { return nil }
+        let url = Self.目录(owner).appending(path: file)
+        guard FileManager.default.fileExists(atPath: url.path()) else { return nil }
+        do {
+            let data = try 本地数据加密.读取(url)
+            let json = try (data as NSData).decompressed(using: .zlib) as Data
+            return try 资料库快照.解码器().decode(资料库快照.self, from: json)
+        } catch {
+            本地数据加密.记录读取失败(url)
+            return nil
+        }
     }
 
     /// 旧版每次更改保存一份完整快照（index.json 与各 .zlib）：换算成前后差异，然后删掉旧文件。
@@ -595,12 +609,12 @@ final class 资料库更改记录: ObservableObject {
         }
         guard let owner = 所有者 else { return [] }
         let directory = Self.目录(owner)
-        guard let data = try? Data(contentsOf: directory.appending(path: "index.json")),
-              let index = try? JSONDecoder().decode(旧索引.self, from: data) else { return [] }
+        guard let index = try? 本地数据加密.读取(旧索引.self, 从: directory.appending(path: "index.json")) else { return [] }
         var result: [资料库更改] = []
         var previous = 读取快照(index.基准)?.entries
+        guard 本地数据加密.可用 else { return [] }
         for change in index.更改 {
-            guard let after = 读取快照(change.快照文件)?.entries else { continue }
+            guard let after = 读取快照(change.快照文件)?.entries else { return [] }
             if let before = previous {
                 let differences = 资料库差异项.比较(之前: before, 之后: after)
                 if !differences.isEmpty, change.原因.记录更改 {

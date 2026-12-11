@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""列出 KiriKiri 静态库里 vcpkg 编出的依赖及其许可证，供许可页面（deploy/vps/legal）使用。
+"""列出 KiriKiri 静态库里 vcpkg 编出的依赖及其许可证，供许可页面（PaperVN服务/deploy/vps/legal）使用。
 
 用法：Tools/列出KiriKiri依赖.py [vcpkg 安装目录]（由 Tools/构建KiriKiri.sh 调用）
 """
@@ -11,7 +11,7 @@ from pathlib import Path
 
 app = Path(__file__).resolve().parent.parent
 installed = Path(sys.argv[1] if len(sys.argv) > 1 else app.parent / "第三方源码/krkr2-ios/ios-arm64")
-output = app.parent / "deploy/vps/legal/license/kirikiri-dependencies.json"
+output = app.parent / "PaperVN服务/deploy/vps/legal/license/kirikiri-dependencies.json"
 
 # vcpkg 没写或写得不准的许可证，照各项目自己的说明（有多种许可时写 PaperVN 采用的那种）
 更正 = {

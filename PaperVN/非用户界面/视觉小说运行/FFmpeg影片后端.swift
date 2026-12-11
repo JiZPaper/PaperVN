@@ -1,5 +1,8 @@
+#if canImport(KiriKiri)
 import Foundation
+#if canImport(KiriKiri)
 import KiriKiri
+#endif
 
 /// MPEG-1 以外的影片（AVI、WMV 等）：解码器是 KiriKiri 库里的 FFmpeg
 nonisolated final class FFmpeg影片后端: 影片解码后端 {
@@ -49,3 +52,9 @@ nonisolated final class FFmpeg影片后端: 影片解码后端 {
         return true
     }
 }
+#else
+/// 这个平台上没有 FFmpeg：只能播放 MPEG-1（pl_mpeg）。
+nonisolated enum FFmpeg影片后端 {
+    static func 启用() {}
+}
+#endif

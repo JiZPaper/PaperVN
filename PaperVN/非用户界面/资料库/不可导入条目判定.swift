@@ -52,8 +52,40 @@ nonisolated enum 不可导入条目判定 {
     private static func 联网读取(_ targets: [目标]) async -> [String: Bool] {
         var found: [String: Bool] = [:]
 
-        // AniList：一次最多 50 部，按 MAL ID 和 AniList ID 各查一组
-        var pending = targets
+        // 先查本地名称库（零网络请求）：名称库里已包含 AniList / MAL 的 format/media_type
+        let candidateKeys = targets.flatMap { target -> [String] in
+            var keys: [String] = []
+            if let mal = target.malID, mal > 0 {
+                keys.append(作品搜索结果.编号(类型: .anime, malID: mal))
+            }
+            if let ani = target.aniListID, ani > 0 {
+                keys.append(作品搜索结果.编号(类型: .anime, malID: 0, aniListID: ani))
+            }
+            return keys
+        }
+        if !candidateKeys.isEmpty {
+            let localDetails = await 智能搜索引擎.shared.详情(Array(Set(candidateKeys)))
+            for target in targets {
+                var keys: [String] = []
+                if let mal = target.malID, mal > 0 {
+                    keys.append(作品搜索结果.编号(类型: .anime, malID: mal))
+                }
+                if let ani = target.aniListID, ani > 0 {
+                    keys.append(作品搜索结果.编号(类型: .anime, malID: 0, aniListID: ani))
+                }
+                for key in keys {
+                    guard let formats = 智能搜索详情.作品格式(localDetails[key]) else { continue }
+                    if let format = formats.anilist ?? formats.mal,
+                       let value = 作品搜索结果.可导入(格式: format) {
+                        found[target.键] = value
+                        break
+                    }
+                }
+            }
+        }
+
+        // AniList：一次最多 50 部，按 MAL ID 和 AniList ID 各查一组（仅查名称库未收录的作品）
+        var pending = targets.filter { found[$0.键] == nil }
         while !pending.isEmpty, !Task.isCancelled {
             let byMAL = Array(pending.filter { $0.malID != nil }.prefix(50))
             let byAniList = Array(pending.filter { $0.malID == nil && $0.aniListID != nil }.prefix(50))
@@ -65,7 +97,6 @@ nonisolated enum 不可导入条目判定 {
             }
             let asked = Set((byMAL + byAniList).map(\.键))
             pending.removeAll { asked.contains($0.键) }
-            if !pending.isEmpty { try? await Task.sleep(for: .milliseconds(800)) }
         }
 
         // AniList 上没有的：问 MAL（未登录用 Client ID）
@@ -103,7 +134,8 @@ nonisolated enum 不可导入条目判定 {
               b: Page(perPage: 50) { media(id_in: $b, type: ANIME) { id idMal format } }
             }
             """,
-            variables: ["a": mal, "b": aniList]
+            variables: ["a": mal, "b": aniList],
+            后台: true
         ), let decoded = try? JSONDecoder().decode(响应.self, from: data) else { return nil }
         var byMAL: [Int: String] = [:], byAniList: [Int: String] = [:]
         for media in decoded.data.a?.media ?? [] {

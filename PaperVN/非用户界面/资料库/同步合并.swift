@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 // PaperVN Sync 的合并规则：把本地资料库与各平台的资料库对齐。
 //
@@ -51,6 +55,9 @@ extension 资料库平台 {
             .init(评分步长: 5, 支持进度: false, 支持的类型: [.anime], 只区分想看: true)
         case .vndb:
             .init(评分步长: 1, 支持进度: false, 支持的类型: [.visualNovel])
+        case .potatoVN:
+            // 只读取，见 `PaperVNSync中心.同步PotatoVN`
+            .init(评分步长: 10, 支持进度: false, 支持的类型: [.visualNovel], 支持删除: false, 支持写入: false)
         }
     }
 
@@ -191,7 +198,7 @@ enum 同步来源: Hashable, Codable {
 
     /// 例如“此iPhone上的资料库”。
     static var 本地名称: String {
-        String(localized: "此\(UIDevice.current.localizedModel)上的资料库")
+        String(localized: "此\(PaperVN.平台.本地化机型)上的资料库")
     }
 
     /// 字段越全的来源，越适合作为自动采用的结果。
@@ -901,7 +908,23 @@ enum 同步合并 {
     }
 
     private static func 封面(key: String, session: 同步会话) -> String? {
-        session.本地[key]?.封面地址 ?? 最佳记录(key: key, session: session)?.封面地址
+        作品封面.选择([session.本地[key]?.封面地址, 平台封面(key: key, session: session)])
+    }
+
+    /// 平台记录里的封面：AniList、Bangumi、Annict 在前；MAL 的记录（多半已换成 Bangumi 的封面）和 TMDB（海报较小）在后。
+    /// MAL 自己的图片只在都没有时才用，见 `作品封面`。
+    private static let 封面平台顺序: [资料库平台] = [.aniList, .bangumi, .annict, .myAnimeList, .tmdb]
+
+    static func 平台封面(key: String, session: 同步会话) -> String? {
+        let type = session.本地[key]?.类型 ?? 最佳记录(key: key, session: session)?.类型
+        // “封面”设置选了 Bangumi番组计划时 Bangumi 排在最前
+        let order: [资料库平台] = type.map { 封面来源.当前($0) } == .bangumi
+            ? [.bangumi] + 封面平台顺序.filter { $0 != .bangumi }
+            : 封面平台顺序
+        let chosen = 作品封面.选择(order.map { session.平台[$0]?.记录[key]?.封面地址 })
+        guard let type else { return chosen }
+        let subject = session.平台[.bangumi]?.记录[key]?.平台ID ?? 作品映射.平台ID(key, 平台: .bangumi, 类型: type)
+        return 作品封面.按设置(chosen, bangumiID: subject, 类型: type)
     }
 
     // MARK: 第四步：推送计划与新的资料库
@@ -945,7 +968,7 @@ enum 同步合并 {
             if entry.类型 != .anime, let type = 书籍类型(key: key, session: session) { entry.类型 = type }
             if let best = 最佳记录(key: key, session: session) {
                 if !keepsTitles { entry.标题 = best.标题 }
-                entry.封面地址 = best.封面地址 ?? entry.封面地址
+                entry.封面地址 = 作品封面.选择([平台封面(key: key, session: session), entry.封面地址])
                 entry.总数 = best.总数 ?? entry.总数
                 entry.总卷数 = best.总卷数 ?? entry.总卷数
                 // 旧版不记卷数：资料库里还没有时用平台上的
@@ -970,6 +993,43 @@ enum 同步合并 {
         session.平台.values.compactMap { $0.记录[key]?.修改时间 }.max()
     }
 
+    /// 2026-11-17 起 Annict 并在正篇话里的特别篇单独成为作品（以前是正篇的附属条目，平台上的记录只显示、不同步）。
+    /// 用户在 MAL、AniList 上原有的这些记录，第一次按新的映射同步时直接加入资料库并记下基线：它们一直在用户的平台资料库里，
+    /// 不是平台上新增的，不让用户逐条确认。只加入正篇也在资料库里的（以前就并在它里面）。
+    /// 每个平台账户只做一次（返回做过的“平台|账户”），之后在平台上新增的照常确认；第一次同步的新账户按导入方式处理。
+    static func 加入拆出的特别篇(
+        本地 local: inout [String: 本地资料库条目],
+        平台 libraries: [资料库平台: 平台资料库],
+        基线 bases: inout [资料库平台: 平台基线],
+        已删除 deleted: Set<String>,
+        已完成 done: Set<String>
+    ) -> Set<String> {
+        var eligible: [资料库平台] = []
+        for platform in [资料库平台.myAnimeList, .aniList] {
+            guard let library = libraries[platform], let base = bases[platform], base.账户ID == library.账户ID,
+                  !done.contains("\(platform.rawValue)|\(library.账户ID)") else { continue }
+            eligible.append(platform)
+        }
+        guard !eligible.isEmpty else { return [] }
+        let session = 同步会话(本地: local, 平台: libraries, 基线: bases, 待推送: [:])
+        var keys = Set<String>()
+        for platform in eligible {
+            for (key, _) in libraries[platform]?.记录 ?? [:]
+            where 作品映射.Annict并入正篇(key) && bases[platform]?.快照[key] == nil && local[key] == nil && !deleted.contains(key) {
+                guard let parent = 作品映射.正篇(key, 类型: .anime), local[parent] != nil else { continue }
+                keys.insert(key)
+            }
+        }
+        for key in keys.sorted() {
+            guard let entry = 隐藏条目(key: key, session: session) else { continue }
+            local[key] = entry
+            for platform in eligible {
+                if let record = libraries[platform]?.记录[key] { bases[platform]?.快照[key] = record.快照 }
+            }
+        }
+        return Set(eligible.compactMap { platform in libraries[platform].map { "\(platform.rawValue)|\($0.账户ID)" } })
+    }
+
     /// 隐藏的作品没有本地记录时，用平台记录生成一条，重新显示时加回资料库。
     static func 隐藏条目(key: String, session: 同步会话) -> 本地资料库条目? {
         guard let record = 最佳记录(key: key, session: session) else { return nil }
@@ -978,7 +1038,7 @@ enum 同步合并 {
         entry.评分 = record.快照.评分
         entry.进度 = record.快照.进度
         entry.卷数 = record.快照.卷数
-        entry.封面地址 = record.封面地址
+        entry.封面地址 = 平台封面(key: key, session: session) ?? record.封面地址
         entry.总数 = record.总数
         entry.总卷数 = record.总卷数
         entry.日文标题 = record.日文标题

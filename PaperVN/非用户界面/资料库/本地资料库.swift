@@ -86,6 +86,9 @@ enum 资料库平台: String, Codable, CaseIterable, Identifiable, Hashable, Sen
     case aniList
     case annict
     case tmdb
+    /// 用户自己部署的 PotatoVN 同步服务器。只读取：游玩时长传入游玩路径，资料库中没有的作品由用户选择是否添加。
+    /// 不写进同步状态存储（它会上传到 Paper Cloud，旧版本解码不了新的平台），也不记进作品的平台ID。
+    case potatoVN
 
     var id: Self { self }
 
@@ -97,6 +100,7 @@ enum 资料库平台: String, Codable, CaseIterable, Identifiable, Hashable, Sen
         case .aniList: "AniList"
         case .annict: "Annict"
         case .tmdb: "TMDB"
+        case .potatoVN: "PotatoVN"
         }
     }
 }
@@ -137,8 +141,10 @@ struct 本地资料库条目: Codable, Identifiable, Hashable {
     /// 在 PaperVN 中清除、VNDB上却清除不了的日期（VNDB API 不接受 null，见 `VNDB服务.patchUserList`）：
     /// "started"、"finished" → 清除时VNDB上的值。随条目同步到其他设备；VNDB修好之后删掉。
     var VNDB已清除日期: [String: String]?
+    /// 赛博仓鼠模式：已经有了哪些资源。只随 Paper Cloud 同步，不推送到其他平台；没有记录时为 nil。
+    var 持有: 资源持有记录?
 
-    static func 视觉小说ID(_ vndbID: String) -> String { "vn:\(vndbID)" }
+    nonisolated static func 视觉小说ID(_ vndbID: String) -> String { "vn:\(vndbID)" }
 
     /// 映射目录上线前，MAL 的作品暂用“mal-anime:”“mal-manga:”加 MAL ID。
     static func MyAnimeListID(_ kind: MyAnimeList列表项.种类, _ id: Int) -> String {
@@ -238,9 +244,15 @@ final class 本地资料库: ObservableObject {
     /// 没有登录 Paper Account 与VNDB、只登录了其他平台时，资料库属于此设备。
     nonisolated static let 本机所有者 = "local"
 
-    @Published private(set) var 条目: [本地资料库条目] = [] {
-        didSet { 修订号 &+= 1 }
+    /// 变更时通过 `修订号 &+= 1` 触发一次 `objectWillChange`（避免 `@Published 条目` 与 `@Published 修订号` 连续发送两次通知）。
+    private(set) var 条目: [本地资料库条目] = [] {
+        didSet {
+            条目索引 = Dictionary(条目.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            修订号 &+= 1
+        }
     }
+    /// 按 id 建的内存索引，供详情页与同步路径 O(1) 查询，与 `条目` 保持严格同步。
+    private var 条目索引: [String: 本地资料库条目] = [:]
     /// 条目每变一次加一。页面用它判断资料库是否变化，不用逐项比较整个数组。
     @Published private(set) var 修订号 = 0
     /// 当前账户的资料库已经从磁盘读出（不代表已和平台同步）。
@@ -249,7 +261,17 @@ final class 本地资料库: ObservableObject {
     /// 资料库文件存在但读不出来。此时不保存、不同步，避免用空资料库覆盖原来的内容。
     private(set) var 载入失败 = false
     /// 可以安全写入：已经从磁盘读完，并且读取成功。
-    var 可写入: Bool { 已载入 && !载入失败 && 所有者 != nil }
+    var 可写入: Bool { 已载入 && !载入失败 && 所有者 != nil && 本地数据加密.可用 }
+
+    /// 按资料库条目 ID O(1) 查找条目。
+    func 条目(id: String) -> 本地资料库条目? {
+        条目索引[id]
+    }
+
+    /// 按 VNDB 作品编号（如 `v17`）O(1) 查找视觉小说条目。
+    func 视觉小说条目(vnID: String) -> 本地资料库条目? {
+        条目索引[本地资料库条目.视觉小说ID(vnID)]
+    }
 
     /// 等资料库从磁盘读完。导入、同步之前都要先等它，否则会把还没读出来的资料库当成空的。
     func 等待载入() async {
@@ -257,6 +279,7 @@ final class 本地资料库: ObservableObject {
     }
 
     private var 载入任务: Task<Void, Never>?
+    private var 保存任务: Task<Void, Never>?
 
     private init() {}
 
@@ -264,7 +287,7 @@ final class 本地资料库: ObservableObject {
     /// 把第一个有资料库的来源（例如登录 Paper Account 前的VNDB资料库）整体搬过来，资料库跟着同一个人走。
     func 切换所有者(_ owner: String?, 迁移来源: [String] = []) {
         let owner = owner?.isEmpty == false ? owner : nil
-        guard owner != 所有者 else { return }
+        guard owner != 所有者 || 载入失败 else { return }
         if let owner, !FileManager.default.fileExists(atPath: Self.文件地址(owner: owner).path()),
            let source = 迁移来源.first(where: { $0 != owner && FileManager.default.fileExists(atPath: Self.文件地址(owner: $0).path()) }) {
             Self.搬移资料库(从: source, 到: owner)
@@ -280,8 +303,9 @@ final class 本地资料库: ObservableObject {
         载入任务 = Task { [weak self] in
             let values: [本地资料库条目]? = await Task.detached(priority: .userInitiated) {
                 // 没有文件是正常的空资料库；有文件却读不出来时不能当成空的，否则下一次保存会把它覆盖掉
-                guard let data = try? Data(contentsOf: url) else { return [本地资料库条目]() }
-                guard var decoded = try? JSONDecoder().decode([本地资料库条目].self, from: data) else {
+                do { try 本地数据加密.迁移已有文件() } catch { return nil }
+                guard FileManager.default.fileExists(atPath: url.path()) else { return [本地资料库条目]() }
+                guard var decoded = try? 本地数据加密.读取([本地资料库条目].self, 从: url) else {
                     let backup = url.deletingPathExtension()
                         .appendingPathExtension("unreadable-\(Int(Date().timeIntervalSince1970)).json")
                     try? FileManager.default.copyItem(at: url, to: backup)
@@ -289,15 +313,24 @@ final class 本地资料库: ObservableObject {
                 }
                 // 显示之前先补上作品映射里预装的中文名，资料库一出现就是最终的标题
                 Bangumi中文名补全.预装(&decoded)
+                // 以前存下的 MAL 封面换成 Bangumi 的（MAL 的图片太小，见 作品封面）
+                作品封面.替换MAL封面(&decoded)
                 // 漫画、轻小说按以前读到的分类改正，旧版本分错的作品一出现就在正确的类型里
                 书籍类型判定.改正(&decoded)
                 return decoded
             }.value
             guard let self, !Task.isCancelled, self.所有者 == owner else { return }
-            self.条目 = values ?? []
+            var entries = values ?? []
+            // 收集进度只记录动画，旧版本记下的其他类型的收集记录删掉
+            let cleaned = 资源持有记录.清理(&entries)
+            self.条目 = entries
             self.载入失败 = values == nil
             self.已载入 = true
             if values != nil { 资料库更改记录.shared.载入(owner: owner, 条目: self.条目) }
+            if cleaned {
+                self.保存(原因: .自动整理)
+                PaperAccount账户.shared.安排备份(原因: nil)
+            }
             self.安排改正书籍类型()
         }
     }
@@ -332,6 +365,8 @@ final class 本地资料库: ObservableObject {
     /// PaperVN Sync 合并完成后，整体替换动画、漫画与轻小说。`原因` 区分一般同步与第一次同步时选择的导入方式。
     func 替换动画漫画(_ entries: [本地资料库条目], owner: String, 原因 reason: 资料库更改原因 = .同步) {
         guard owner == 所有者, 可写入 else { return }
+        var entries = entries
+        资源持有记录.清理(&entries)
         条目 = 条目.filter { $0.类型 == .visualNovel } + entries
         保存(原因: reason)
         安排改正书籍类型()
@@ -348,6 +383,8 @@ final class 本地资料库: ObservableObject {
     /// 回退、导入资料库或从云端恢复后整体换上新的作品。
     func 应用回退(_ entries: [本地资料库条目], owner: String) {
         guard owner == 所有者, 可写入 else { return }
+        var entries = entries
+        资源持有记录.清理(&entries)
         条目 = entries
         保存(原因: .回退)
         安排改正书籍类型()
@@ -355,7 +392,7 @@ final class 本地资料库: ObservableObject {
 
     /// 新加入资料库的作品（例如在详情页加入计划）。
     func 添加(_ entry: 本地资料库条目) {
-        guard 所有者 != nil else { return }
+        guard 可写入 else { return }
         var entries = [entry]
         Bangumi中文名补全.预装(&entries)
         书籍类型判定.改正(&entries)
@@ -388,7 +425,7 @@ final class 本地资料库: ObservableObject {
     /// 计划中、没有发行日期的作品按公开接口读到的状态判断是否未发行（见 `未发行判定`），供“分开显示未发行或未播出的作品”使用。
     /// 没打开这个设置时不联网。依次执行，读到新的结果后让列表重新分组。
     func 安排检查未发行() {
-        guard UserDefaults.standard.bool(forKey: "librarySeparatesUnreleased") else { return }
+        guard UserDefaults.standard.bool(forKey: App设置键.librarySeparatesUnreleased) else { return }
         let previous = 未发行任务
         未发行任务 = Task { [weak self] in
             await previous?.value
@@ -418,13 +455,23 @@ final class 本地资料库: ObservableObject {
         保存(原因: .自动整理)
     }
 
+    /// “封面”设置改了：资料库里的封面马上按新设置换（只改内存，下次保存时写进去）。
+    func 应用封面设置() {
+        var entries = 条目
+        guard 作品封面.替换MAL封面(&entries) else { return }
+        条目 = entries
+    }
+
     /// 本地先改，改完由调用方推送到平台。
-    func 更新(_ entry: 本地资料库条目) {
-        guard let index = 条目.firstIndex(where: { $0.id == entry.id }) else { return }
+    /// `记为更改` 为 false 时不更新修改时间：只改了收集记录时，作品不会跑到“按最近更改”排序的最上面。
+    func 更新(_ entry: 本地资料库条目, 记为更改: Bool = true) {
+        guard 可写入, let index = 条目.firstIndex(where: { $0.id == entry.id }) else { return }
         var entry = entry
-        entry.修改时间 = .now
+        if 记为更改 { entry.修改时间 = .now }
         条目[index] = entry
         保存()
+        // 只改了收集记录时不会记下一条更改，不会因此触发同步，要单独安排
+        if !记为更改 { PaperAccount账户.shared.安排备份(原因: nil) }
         // 改成计划中的作品也要判断是否未发行
         if 未发行判定.需要判断(entry) { 安排检查未发行() }
     }
@@ -441,7 +488,19 @@ final class 本地资料库: ObservableObject {
         更新(entry)
     }
 
+    /// 见 `PaperAccount账户.还原收集造成的修改时间`。修改时间不算更改，不会记下一条最近更改。
+    func 还原修改时间(_ dates: [String: Date]) {
+        guard 可写入, !dates.isEmpty else { return }
+        var entries = 条目
+        for index in entries.indices {
+            if let date = dates[entries[index].id] { entries[index].修改时间 = date }
+        }
+        条目 = entries
+        保存(原因: .自动整理)
+    }
+
     func 删除(id: String) {
+        guard 可写入 else { return }
         条目.removeAll { $0.id == id }
         保存()
     }
@@ -451,13 +510,15 @@ final class 本地资料库: ObservableObject {
         资料库更改记录.shared.资料库已保存(owner: owner, 原因: reason)
         let values = 条目
         let url = Self.文件地址(owner: owner)
-        Task.detached(priority: .utility) {
+        let previous = 保存任务
+        保存任务 = Task.detached(priority: .utility) {
+            await previous?.value
             guard let data = try? JSONEncoder().encode(values) else { return }
             try? FileManager.default.createDirectory(
                 at: url.deletingLastPathComponent(),
                 withIntermediateDirectories: true
             )
-            try? data.write(to: url, options: .atomic)
+            try? 本地数据加密.写入(data, 到: url)
         }
     }
 
@@ -623,7 +684,7 @@ extension 本地资料库 {
 // MARK: - 没登录VNDB时的视觉小说
 
 extension 本地资料库 {
-    private static let 默认标签名称: [Int: String] = [
+    static let 默认标签名称: [Int: String] = [
         1: "Playing", 2: "Finished", 3: "Stalled", 4: "Dropped", 5: "Wishlist", 6: "Blacklist", 7: "Voted",
     ]
 
@@ -671,6 +732,7 @@ extension 本地资料库 {
         if let existing {
             entry.平台ID.merge(existing.平台ID) { new, _ in new }
             entry.加入时间 = existing.加入时间
+            entry.持有 = existing.持有
         }
         添加(entry)
         var store = 同步状态存储.读取(owner: owner)

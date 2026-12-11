@@ -1,0 +1,13 @@
+diff --git a/crates/siglus_scene_vm/src/render/mod.rs b/crates/siglus_scene_vm/src/render/mod.rs
+index 7948872..15649f4 100644
+--- a/crates/siglus_scene_vm/src/render/mod.rs
++++ b/crates/siglus_scene_vm/src/render/mod.rs
+@@ -468,7 +468,7 @@ impl Renderer {
+             .await
+     }
+ 
+-    #[cfg(any(target_os = "android", target_os = "ios"))]
++    #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
+     pub async unsafe fn new_from_raw_handles(
+         raw_display_handle: raw_window_handle::RawDisplayHandle,
+         raw_window_handle: raw_window_handle::RawWindowHandle,

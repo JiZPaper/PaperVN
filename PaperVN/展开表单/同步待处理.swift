@@ -783,9 +783,9 @@ private struct 冲突分组: View {
     var 分组说明: String? = nil
     @ObservedObject private var sync = PaperVNSync中心.shared
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @AppStorage("preferredTitleLang") private var preferredTitleLang: 标题语言 = .original
-    @AppStorage("fallbackTitleLang") private var fallbackTitleLang: 标题语言 = .original
-    @AppStorage("allowUnofficialTitles") private var allowUnofficialTitles = false
+    @AppStorage(App设置键.preferredTitleLang) private var preferredTitleLang: 标题语言 = .original
+    @AppStorage(App设置键.fallbackTitleLang) private var fallbackTitleLang: 标题语言 = .original
+    @AppStorage(App设置键.allowUnofficialTitles) private var allowUnofficialTitles = false
 
     private var 标题: 标题工具.标题结果 {
         标题工具.获取主标题(
@@ -1048,15 +1048,15 @@ struct 同步待处理弹出: ViewModifier {
             .onDisappear { sync.注销弹出层级(id) }
             .sheet(isPresented: Binding(
                 // 没有需要处理的内容时不弹出：确认后、停止同步后页面直接关闭
-                get: { sync.显示待处理 && sync.待处理 != nil && sync.弹出层级.last == id },
+                get: { sync.显示待处理 && sync.待处理 != nil && sync.弹出层级.last == id && !launchPopups.进行中 },
                 set: { if !$0 { sync.显示待处理 = false } }
             )) {
                 if let 缩放来源 {
                     同步待处理页面()
-                        .navigationTransition(.zoom(
+                        .弹窗缩放转场(
                             sourceID: 缩放来源.id,
                             in: 缩放来源.namespace
-                        ))
+                        )
                 } else {
                     同步待处理页面()
                 }

@@ -50,6 +50,10 @@ final class PaperVNSync中心: ObservableObject {
     }
 
     @Published private(set) var 任务: [资料库平台: 同步任务] = [:]
+    /// 正在把 Bangumi 游戏收藏中的视觉小说导入资料库（不写入 `任务`，单独暴露供资料库保持加载占位）。
+    @Published private(set) var 正在导入Bangumi视觉小说 = false
+    /// 正在执行动画、漫画与轻小说同步（覆盖确认 Senkou、重载映射与等待磁盘载入阶段，避免任务建立前闪现空状态）。
+    @Published private(set) var 正在同步动画漫画 = false
     /// 各平台最近一次同步完成的时间，保存在本机。
     @Published private(set) var 最近同步时间: [资料库平台: Date] = 读取最近同步时间()
 
@@ -64,6 +68,15 @@ final class PaperVNSync中心: ObservableObject {
 
 
 
+    /// 不经过动画同步的平台（PotatoVN）更新自己的任务状态。
+    func 更新任务(_ platform: 资料库平台, 状态: 任务状态?) {
+        guard let 状态 else {
+            任务[platform] = nil
+            return
+        }
+        任务[platform] = 同步任务(平台: platform, 标题: String(localized: "同步\(platform.localizedTitle)"), 状态: 状态)
+    }
+
     func 注册弹出层级(_ id: UUID) {
         if !弹出层级.contains(id) { 弹出层级.append(id) }
     }
@@ -73,7 +86,17 @@ final class PaperVNSync中心: ObservableObject {
     }
     /// 各平台找不到对应作品、没有同步过去的作品，可以手动匹配。
     @Published private(set) var 未匹配作品: [资料库平台: [未匹配作品]] = [:]
-    var 未匹配数: [资料库平台: Int] { 未匹配作品.mapValues(\.count) }
+    /// PotatoVN 中对应不到视觉小说的游戏。只在本机按 PotatoVN 的缓存计算，不写进同步状态存储，见 `同步PotatoVN`。
+    @Published var PotatoVN缺失: [未匹配作品] = []
+    /// PotatoVN 中有、资料库中没有的视觉小说，等用户选择是否添加。
+    @Published var PotatoVN可添加: [系列补全.作品] = []
+    /// 同步状态存储里的缺失作品加上 PotatoVN 的。
+    var 全部未匹配作品: [资料库平台: [未匹配作品]] {
+        var value = 未匹配作品
+        value[.potatoVN] = PotatoVN缺失.isEmpty ? nil : PotatoVN缺失
+        return value
+    }
+    var 未匹配数: [资料库平台: Int] { 全部未匹配作品.mapValues(\.count) }
     /// 最近一次同步时读取失败的平台与原因。
     @Published private(set) var 读取失败: [资料库平台: String] = [:]
     /// 分别保留时在资料库中隐藏的作品数。
@@ -85,19 +108,6 @@ final class PaperVNSync中心: ObservableObject {
     /// 用户在资料库顶部忽略过的缺失作品（“平台|编号”）。发现新的缺失作品时再次提示。
     @Published private(set) var 已忽略缺失: Set<String> = Set(UserDefaults.standard.stringArray(forKey: 已忽略缺失键) ?? [])
     private static let 已忽略缺失键 = "paperVNSyncDismissedUnmatched"
-
-    private var 缺失作品标识: Set<String> {
-        Set(未匹配作品.flatMap { platform, works in works.map { "\(platform.rawValue)|\($0.键)" } })
-    }
-
-    /// 有用户还没忽略过的缺失作品。
-    var 有新的缺失作品: Bool { !缺失作品标识.isSubset(of: 已忽略缺失) }
-
-    /// 忽略当前的缺失作品，直到发现更多或其他缺失的作品。
-    func 忽略缺失作品() {
-        已忽略缺失 = 缺失作品标识
-        UserDefaults.standard.set(Array(已忽略缺失), forKey: Self.已忽略缺失键)
-    }
 
     nonisolated static let 启用设置键 = "paperVNSyncEnabled"
     private static let 最近同步时间键 = "paperVNSyncLastSynchronized"
@@ -142,6 +152,36 @@ final class PaperVNSync中心: ObservableObject {
             if case .进行中 = $0.状态 { return true }
             return false
         }
+    }
+
+    /// 当前处于 `.进行中` 状态的同步平台集合。
+    nonisolated static func 同步中平台(_ tasks: [资料库平台: 同步任务]) -> Set<资料库平台> {
+        Set(tasks.compactMap { platform, task in
+            if case .进行中 = task.状态 { return platform }
+            return nil
+        })
+    }
+
+    /// 判断某个作品类型此刻是否正在被任一同步路径填充（供 iOS 与 macOS 资料库保持加载占位）。
+    func 正在同步(类型: 作品类型, 同步中平台 activePlatforms: Set<资料库平台>? = nil) -> Bool {
+        let active = activePlatforms ?? Self.同步中平台(任务)
+        if 类型 == .visualNovel {
+            return active.contains(.vndb) || 正在导入Bangumi视觉小说
+        }
+        return 正在同步动画漫画 || !active.isDisjoint(with: 资料库平台.动画漫画平台)
+    }
+
+    private var bangumi视觉小说导入计数 = 0
+    private var 动画漫画同步计数 = 0
+
+    func 开始导入Bangumi视觉小说占位() {
+        bangumi视觉小说导入计数 += 1
+        if !正在导入Bangumi视觉小说 { 正在导入Bangumi视觉小说 = true }
+    }
+
+    func 结束导入Bangumi视觉小说占位() {
+        bangumi视觉小说导入计数 = max(0, bangumi视觉小说导入计数 - 1)
+        if bangumi视觉小说导入计数 == 0, 正在导入Bangumi视觉小说 { 正在导入Bangumi视觉小说 = false }
     }
 
     /// 由App在启动时设置。
@@ -207,7 +247,7 @@ final class PaperVNSync中心: ObservableObject {
             标题: String(localized: "从VNDB导入视觉小说"),
             状态: .进行中(已完成: 0, 总数: nil)
         )
-        let task = Task {
+        let task = 资料库同步请求.任务 { [self] in
             // 先等资料库从磁盘读完，否则导入会把还没读出来的动画、漫画与轻小说覆盖掉
             await 本地资料库.shared.等待载入()
             do {
@@ -221,6 +261,7 @@ final class PaperVNSync中心: ObservableObject {
                 guard vndb导入标识 == 标识 else { return }
                 本地资料库.shared.导入VNDB(items, owner: owner)
                 await 读取VNDB标签(token: token, userID: userID)
+                guard vndb导入标识 == 标识 else { return }
                 任务[.vndb]?.状态 = .完成(.now)
                 Self.记录同步完成(.vndb)
             } catch is CancellationError {
@@ -243,10 +284,12 @@ final class PaperVNSync中心: ObservableObject {
 
     /// 待推送VNDB中的视觉小说：资料库里有的整条写入VNDB，删除了的从VNDB删除。
     private func 推送本地视觉小说(token: String, owner: String) async throws {
-        var store = 同步状态存储.读取(owner: owner)
+        let store = 同步状态存储.读取(owner: owner)
         guard !store.待推送VNDB.isEmpty else { return }
         let entries = Dictionary(本地资料库.shared.条目.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for key in store.待推送VNDB.sorted() {
+            try Task.checkCancellation()
+            guard 本地资料库.shared.所有者 == owner else { throw CancellationError() }
             let vnID = String(key.dropFirst(3))
             if let entry = entries[key], let item = entry.vndb {
                 try await VNDB服务.shared.restoreUserListEntry(
@@ -259,10 +302,14 @@ final class PaperVNSync中心: ObservableObject {
                     notes: item.notes
                 )
             } else if store.本地已删除.contains(key) {
-                try? await VNDB服务.shared.deleteUserListEntry(token: token, vnID: vnID)
+                do {
+                    try await VNDB服务.shared.deleteUserListEntry(token: token, vnID: vnID)
+                } catch VNDB服务错误.请求失败(statusCode: 404, message: _) {
+                    // 此前的删除可能已经成功，只是没有收到响应。
+                }
             }
-            store.待推送VNDB.remove(key)
-            store.保存(owner: owner)
+            try Task.checkCancellation()
+            更改同步状态(owner: owner) { $0.待推送VNDB.remove(key) }
         }
     }
 
@@ -344,8 +391,6 @@ final class PaperVNSync中心: ObservableObject {
     /// 读取所有已登录平台的资料库并合并。遇到需要用户决定的情况时停下，等用户在处理页面里选择。
     func 同步动画漫画() async {
         guard Self.已启用, let owner = 本地资料库.shared.所有者 else { return }
-        // 动画、漫画、轻小说的同步需要 PaperVN Senkou
-        guard await PaperVNSenkou中心.shared.确认解锁() else { return }
         // 上一次的冲突还没处理完时不重新开始，避免用户的选择被覆盖
         guard 待处理 == nil, 动画同步 == nil else {
             await 动画同步?.value
@@ -353,6 +398,18 @@ final class PaperVNSync中心: ObservableObject {
         }
         let platforms = 同步平台
         guard !platforms.isEmpty else { return }
+        动画漫画同步计数 += 1
+        if !正在同步动画漫画 { 正在同步动画漫画 = true }
+        defer {
+            动画漫画同步计数 = max(0, 动画漫画同步计数 - 1)
+            if 动画漫画同步计数 == 0, 正在同步动画漫画 { 正在同步动画漫画 = false }
+        }
+        // 动画、漫画、轻小说的同步需要 PaperVN Senkou
+        guard await PaperVNSenkou中心.shared.确认解锁() else { return }
+        guard 待处理 == nil, 动画同步 == nil else {
+            await 动画同步?.value
+            return
+        }
         // 下载好的新映射在同步开始前换上，同步过程中作品的编号不变
         if 作品映射待重新载入 {
             作品映射待重新载入 = false
@@ -362,7 +419,7 @@ final class PaperVNSync中心: ObservableObject {
         await 本地资料库.shared.等待载入()
         guard 本地资料库.shared.可写入, 本地资料库.shared.所有者 == owner else { return }
 
-        let task = Task {
+        let task = 资料库同步请求.任务 { [self] in
             // 无论在哪一步结束（读取失败、账户信息缺失、取消），都不能让平台一直显示“正在同步”
             defer {
                 for platform in platforms {
@@ -379,8 +436,8 @@ final class PaperVNSync中心: ObservableObject {
             }
             var libraries: [资料库平台: 平台资料库] = [:]
             var failures: [资料库平台: String] = [:]
-            // 校准表、预装的作品映射和各平台的资料库同时读取
-            async let calibrations: Void = 作品匹配校准.shared.更新()
+            // 作品映射和各平台的资料库同时读取；顺便检查映射有没有更新（后台审核的对应直接写在映射里，下载好后下次同步使用）
+            async let mapUpdate: Void = 作品映射更新.shared.检查更新(间隔: 60)
             async let workMap: Void = 作品映射.预载()
             async let mal = 读取结果(.myAnimeList, in: platforms)
             async let ani = 读取结果(.aniList, in: platforms)
@@ -389,8 +446,9 @@ final class PaperVNSync中心: ObservableObject {
             async let tmd = 读取结果(.tmdb, in: platforms)
             // 新增平台时这里也要加上，否则该平台会被跳过，既不报错也不同步（曾经漏掉过 Bangumi）
             let results = await [mal, ani, ann, bgm, tmd].compactMap { $0 }
-            await calibrations
+            await mapUpdate
             await workMap
+            guard !Task.isCancelled, 本地资料库.shared.所有者 == owner else { return }
             assert(Set(results.map(\.0)) == Set(platforms), "有已登录的平台没有被读取")
             for (platform, result) in results {
                 switch result {
@@ -436,9 +494,9 @@ final class PaperVNSync中心: ObservableObject {
                 (malLibrary.记录, malLibrary.附属记录) = 同步合并.每部作品一条(records)
                 libraries[.myAnimeList] = malLibrary
             }
-            // 后台校准过的作品，以校准为准：去掉用户自己的手动匹配，撤回当初按手动匹配写错的记录（不提示用户）
+            // 作品映射里已经有对应的作品（包括后台审核过的），以映射为准：去掉用户自己的手动匹配，撤回当初按手动匹配写错的记录（不提示用户）
             let withdrawals = Self.跟随校准(store: &store, libraries: &libraries, local: &local)
-            // 各平台的条目按对应关系归到作品：手动匹配与校准表 → 预装的作品映射 → 以前在 MAL 上找到的对应。
+            // 各平台的条目按对应关系归到作品：手动匹配 → 作品映射 → 以前在 MAL 上找到的对应。
             // 同步时不按标题现场匹配；对不上的作品可以在同步任务里手动匹配
             for platform in Array(libraries.keys) {
                 guard var platformLibrary = libraries[platform] else { continue }
@@ -546,6 +604,10 @@ final class PaperVNSync中心: ObservableObject {
                 libraries[.aniList]?.记录[key]?.开始日期 = fix.开始
                 libraries[.aniList]?.记录[key]?.完成日期 = fix.完成
             }
+            // Annict 并在正篇话里的特别篇单独成为作品后，平台上原有的记录直接加入资料库（不当成平台上新增让用户确认）
+            store.已加入拆出的特别篇.formUnion(同步合并.加入拆出的特别篇(
+                本地: &local, 平台: libraries, 基线: &store.基线, 已删除: store.本地已删除, 已完成: store.已加入拆出的特别篇
+            ))
             // 隐藏的作品后来又在 PaperVN 中加入资料库时，不再隐藏
             for key in store.隐藏.keys where local[key] != nil {
                 store.隐藏[key] = nil
@@ -605,7 +667,7 @@ final class PaperVNSync中心: ObservableObject {
         }
         动画同步 = task
         await task.value
-        动画同步 = nil
+        if 动画同步 == task { 动画同步 = nil }
     }
 
     private var 不可导入检查: Task<Void, Never>?
@@ -729,7 +791,7 @@ final class PaperVNSync中心: ObservableObject {
     /// 用户做出选择后继续同步。记在“动画同步”里，期间新的同步会等它结束，不会同时进行两次。
     private func 开始继续(_ session: 同步会话) {
         let platforms = Array(session.平台.keys)
-        let task = Task {
+        let task = 资料库同步请求.任务 { [self] in
             await 继续(session)
             // 中途退出时不能让平台一直显示“正在同步”
             for platform in platforms {
@@ -889,7 +951,7 @@ final class PaperVNSync中心: ObservableObject {
         case .tmdb:
             guard let tmdb else { throw 平台账户错误.notLoggedIn(platform.localizedTitle) }
             return try await tmdb.搜索候选(关键词: query)
-        case .vndb:
+        case .vndb, .potatoVN:
             return []
         }
     }
@@ -907,7 +969,7 @@ final class PaperVNSync中心: ObservableObject {
 
     // MARK: 推送
 
-    /// 新增作品时找出它在平台上的 ID：手动匹配与校准表、预装的作品映射、MAL ID。
+    /// 新增作品时找出它在平台上的 ID：手动匹配、作品映射、MAL ID。
     /// 不按标题现场搜索；找不到的记为未匹配、不推送，可以在同步任务里手动匹配。
     private func 查找平台ID(_ session: inout 同步会话) async {
         let missing = session.推送.filter { $0.种类 == .新增 && $0.平台ID == nil }
@@ -943,12 +1005,13 @@ final class PaperVNSync中心: ObservableObject {
         }
         // TMDB 把一部剧的各季算作一个条目，只写入第一季对应的作品；之后各季在 TMDB 上没有单独的条目，不算找不到
         // Annict 把 MAL 的部分特别篇并在正篇的话里，这些作品在 Annict 上同样没有单独的条目
-        // 校准表说明在某个平台上并在另一部作品里的（例如 Bangumi 把 OVA 算在 TV 版里），同样不写入
+        // 映射或手动匹配说明在某个平台上并在另一部作品里的（例如 Bangumi 把 OVA 算在 TV 版里），同样不写入
         let current = session
         session.推送.removeAll { operation in
             guard operation.种类 == .新增, operation.平台ID == nil else { return false }
             return (operation.平台 == .tmdb && 作品映射.TMDB季(operation.键) != nil)
                 || (operation.平台 == .annict && 作品映射.Annict并入正篇(operation.键))
+                || 作品映射.并入条目(operation.键, 平台: operation.平台, 类型: operation.类型) != nil
                 || 作品匹配校准.shared.并入(operation.平台, 类型: operation.类型, 已知: Self.已知ID(operation, session: current), 手动: manual)
         }
         for operation in session.推送 where operation.种类 == .新增 && operation.平台ID == nil {
@@ -996,9 +1059,9 @@ final class PaperVNSync中心: ObservableObject {
         }
     }
 
-    /// 后台校准覆盖用户自己的手动匹配：某个平台上，校准已经说明了这部作品对应哪个条目（或者并在别的作品里），
-    /// 就去掉用户对这个平台的手动匹配，按校准同步，不提示用户。
-    /// 手动匹配选的条目和校准不同时，当初已经按它写到了平台上：
+    /// 作品映射覆盖用户自己的手动匹配：某个平台上，映射（后台审核的对应直接写在映射里）已经说明了这部作品对应哪个条目
+    /// （或者并在别的作品里），就去掉用户对这个平台的手动匹配，按映射同步，不提示用户。
+    /// 手动匹配选的条目和映射不同时，当初已经按它写到了平台上：
     /// - 去掉这部作品在该平台的基线和资料库里记着的平台 ID，免得被当成“在平台上删除”，或者以后改到错的条目上；
     /// - 那个条目属于资料库里的另一部作品（例如整部剧的 TMDB 条目属于第一季）：留着，归给那部作品；
     /// - 否则，平台上的记录还是当初写进去的样子时从平台上删除。用户在平台上改过的不删。
@@ -1008,7 +1071,6 @@ final class PaperVNSync中心: ObservableObject {
         libraries: inout [资料库平台: 平台资料库],
         local: inout [String: 本地资料库条目]
     ) -> [撤回写入] {
-        let calibration = 作品匹配校准.shared
         var withdrawals: [撤回写入] = []
         var kept: [作品对应组] = []
         for group in store.手动匹配 {
@@ -1023,11 +1085,12 @@ final class PaperVNSync中心: ObservableObject {
                 : ids.map { platform, id in (platform, id, attached, true) }
             var overridden = false
             for target in targets where !target.已知.isEmpty {
-                let calibratedID = calibration.平台ID(target.平台, 类型: type, 已知: target.已知, 手动: [])
-                let calibratedFold = calibration.并入(target.平台, 类型: type, 已知: target.已知, 手动: [])
+                let mappedKey = 作品映射.作品键(已知: target.已知, 类型: type)
+                let calibratedID = mappedKey.flatMap { 作品映射.平台ID($0, 平台: target.平台, 类型: type) }
+                let calibratedFold = mappedKey.map { 作品映射.并入条目($0, 平台: target.平台, 类型: type) != nil } ?? false
                 guard calibratedID != nil || calibratedFold else { continue }
                 overridden = true
-                // 和校准一致，或者手动匹配本来就没写入（附属），没有要撤回的
+                // 和映射一致，或者手动匹配本来就没写入（附属），没有要撤回的
                 guard !target.附属, calibratedID != target.选的 else { continue }
                 // 当初这条记录算到的作品：用手动选的平台以外的 ID 确定（选的条目本身可能属于别的作品）
                 guard let wrongKey = 作品对应组(类型: type, ids: target.已知).键(类型: type) else { continue }
@@ -1039,9 +1102,7 @@ final class PaperVNSync中心: ObservableObject {
                 }
                 // 选的是别的作品的条目（例如整部剧的 TMDB 条目属于第一季）：那部作品在资料库里时归给它，
                 // 没有基线就用这次读到的值补上，免得被当成“平台上新增、修改”而弹出确认；不在资料库里时，这条记录只是当初写错的，撤回
-                let owner = [作品映射.查找(target.平台, 平台ID: target.选的, 类型: type),
-                             calibration.查找(target.平台, 平台ID: target.选的, 类型: type, 手动: [])]
-                    .compactMap { $0 }.first { !$0.附属 }?.键
+                let owner = 作品映射.查找(target.平台, 平台ID: target.选的, 类型: type).flatMap { $0.附属 ? nil : $0.键 }
                 if let owner, local[owner] != nil {
                     if let record, store.基线[target.平台]?.快照[owner] == nil { store.基线[target.平台]?.快照[owner] = record.快照 }
                     continue
@@ -1062,8 +1123,8 @@ final class PaperVNSync中心: ObservableObject {
         return withdrawals
     }
 
-    /// 平台条目属于哪部作品。手动匹配与后台校准最优先（用来改正映射），其次是预装的作品映射。
-    /// 校准表与手动匹配的“附属”只说明某个平台上没有这部作品自己的条目（例如 Bangumi 把 OVA 算在 TV 版里），
+    /// 平台条目属于哪部作品。用户自己的手动匹配最优先，其次是作品映射。
+    /// 手动匹配的“附属”只说明某个平台上没有这部作品自己的条目（例如 Bangumi 把 OVA 算在 TV 版里），
     /// 不能把预装映射里单独成为作品的条目（MAL、Annict 上单独的 OVA）降为附属：
     /// 否则它会从原来的作品里消失，被当成“在平台上删除”，资料库里的作品也可能在改编号时被并掉。
     private static func 对应作品(_ record: inout 平台资料库记录, store: 同步状态存储) {
@@ -1149,11 +1210,12 @@ final class PaperVNSync中心: ObservableObject {
         // 各平台同时写入；同一平台内按顺序写，避免触发平台的请求频率限制
         let byPlatform = Dictionary(grouping: operations, by: \.平台)
         let workers = byPlatform.map { platform, platformOperations in
-            Task { () -> (Set<String>, String?) in
+            Task {
                 var platformFailed: Set<String> = []
                 var firstError: String?
                 var malSplitResults: [Int: Result<Void, Error>] = [:]
                 for (index, operation) in platformOperations.enumerated() {
+                    guard !Task.isCancelled, 本地资料库.shared.所有者 == owner else { break }
                     // 同步期间在 App 里改过的作品，会话里的值已经过时：不写入，按失败处理，基线和待推送最后保持 App 里修改后的
                     if self.同步期间修改.contains(operation.键) {
                         platformFailed.insert(operation.id)
@@ -1189,14 +1251,19 @@ final class PaperVNSync中心: ObservableObject {
                         self.任务[platform]?.状态 = .进行中(已完成: index + 1, 总数: total)
                     }
                 }
-                return (platformFailed, firstError)
+                return (platform, platformFailed, firstError)
             }
         }
-        for (platform, worker) in zip(byPlatform.keys, workers) {
-            let (platformFailed, firstError) = await worker.value
-            failed.formUnion(platformFailed)
-            if let firstError { errors[platform] = firstError }
+        await withTaskCancellationHandler {
+            for worker in workers {
+                let (platform, platformFailed, firstError) = await worker.value
+                failed.formUnion(platformFailed)
+                if let firstError { errors[platform] = firstError }
+            }
+        } onCancel: {
+            for worker in workers { worker.cancel() }
         }
+        guard !Task.isCancelled, 本地资料库.shared.所有者 == owner else { return }
         // 改回 AniList 自动填写的日期。失败了也不要紧：下次同步还会认出来再改
         if let account = aniList, account.isLoggedIn {
             for (key, fix) in session.AniList日期修正 where !同步期间修改.contains(key) {
@@ -1453,13 +1520,13 @@ final class PaperVNSync中心: ObservableObject {
             updated.状态 = newStatus
             let defaults = UserDefaults.standard
             let today = Self.日期格式.string(from: Date())
-            if defaults.object(forKey: "autoFillStartDate") as? Bool ?? true,
+            if defaults.object(forKey: App设置键.autoFillStartDate) as? Bool ?? true,
                newStatus == .inProgress || newStatus == .completed,
                updated.开始日期 == nil {
                 updated.开始日期 = today
                 datesChanged = true
             }
-            if defaults.object(forKey: "autoFillFinishDate") as? Bool ?? true,
+            if defaults.object(forKey: App设置键.autoFillFinishDate) as? Bool ?? true,
                newStatus == .completed,
                updated.完成日期 == nil {
                 updated.完成日期 = today
@@ -1653,7 +1720,7 @@ struct 同步状态存储: Codable {
     var 未匹配作品: [资料库平台: [未匹配作品]] = [:]
     /// 已经提交到后台的未匹配作品（“平台|编号”），不重复提交。
     var 已提交未匹配: Set<String> = []
-    /// 用户手动匹配的作品，优先于校准表。
+    /// 用户手动匹配的作品，优先于作品映射（映射有了对应以后由 `跟随校准` 去掉）。
     var 手动匹配: [作品对应组] = []
     /// 没登录VNDB时在 PaperVN 中更改的视觉小说，登录VNDB后先写入VNDB再导入。
     var 待推送VNDB: Set<String> = []
@@ -1661,6 +1728,8 @@ struct 同步状态存储: Codable {
     var 不可导入: Set<String> = []
     /// 已经提示过资料库中有不能导入的条目。
     var 已提示不可导入 = false
+    /// 已经加入拆出的特别篇的“平台|账户”，见 `同步合并.加入拆出的特别篇`。
+    var 已加入拆出的特别篇: Set<String> = []
 
     init() {}
 
@@ -1678,12 +1747,12 @@ struct 同步状态存储: Codable {
         手动匹配 = try container.decodeIfPresent([作品对应组].self, forKey: .手动匹配) ?? []
         待推送VNDB = try container.decodeIfPresent(Set<String>.self, forKey: .待推送VNDB) ?? []
         不可导入 = try container.decodeIfPresent(Set<String>.self, forKey: .不可导入) ?? []
+        已加入拆出的特别篇 = try container.decodeIfPresent(Set<String>.self, forKey: .已加入拆出的特别篇) ?? []
         已提示不可导入 = try container.decodeIfPresent(Bool.self, forKey: .已提示不可导入) ?? false
     }
 
     static func 读取(owner: String) -> 同步状态存储 {
-        guard let data = try? Data(contentsOf: 文件地址(owner: owner)),
-              let value = try? JSONDecoder().decode(同步状态存储.self, from: data) else {
+        guard let value = try? 本地数据加密.读取(同步状态存储.self, 从: 文件地址(owner: owner)) else {
             return 同步状态存储()
         }
         return value
@@ -1693,7 +1762,7 @@ struct 同步状态存储: Codable {
         guard let data = try? JSONEncoder().encode(self) else { return }
         let url = Self.文件地址(owner: owner)
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: url, options: .atomic)
+        try? 本地数据加密.写入(data, 到: url)
     }
 
     nonisolated static func 文件地址(owner: String) -> URL {

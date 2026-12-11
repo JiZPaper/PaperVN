@@ -567,7 +567,7 @@ struct 视觉小说运行页面: View {
                 try await 确保资源(Self.用到的媒体资源(文件名: names))
                 let saves = 视觉小说文件夹中心.数据文件夹(作品: vnID).appending(path: "YURIS", directoryHint: .isDirectory)
                 try? FileManager.default.createDirectory(at: saves, withIntermediateDirectories: true)
-                状态 = .yuris(YURIS运行控制(游戏目录: root, 存档目录: saves))
+                状态 = .yuris(YURIS运行控制(游戏目录: root, 存档目录: saves, 媒体: YURIS界面媒体()))
             case nil:
                 throw 视觉小说运行错误.暂不支持(recognition.引擎)
             }

@@ -220,6 +220,31 @@ struct VNDB简介人工翻译Tests {
         #expect(update.archiveSizeText.contains("MB"))
     }
 
+    @Test
+    func 英语偏好语言不走翻译且仅日语和韩语显示说明() {
+        #expect(!简介翻译语言.english.需要翻译)
+        #expect(简介翻译语言.japanese.需要翻译)
+        #expect(
+            VNDB简介人工翻译.译文缓存结果(
+                for: "v17",
+                type: .visualNovel,
+                language: .english,
+                mode: .openSourceFetch
+            ) == .missing
+        )
+        #expect(
+            简介翻译设置说明.文本(language: .japanese)?.key
+                == "Annict简介可用时将覆盖此设置。"
+        )
+        #expect(
+            简介翻译设置说明.文本(language: .korean)?.key
+                == "开源项目暂无韩语译文，当前使用设备端模型自动翻译。"
+        )
+        #expect(简介翻译设置说明.文本(language: .english) == nil)
+        #expect(简介翻译设置说明.文本(language: .simplifiedChinese) == nil)
+        #expect(简介翻译设置说明.文本(language: .traditionalChinese) == nil)
+    }
+
     private func 写入空压缩包(comment: String) throws -> URL {
         let commentData = Data(comment.utf8)
         var data = Data([0x50, 0x4B, 0x05, 0x06])

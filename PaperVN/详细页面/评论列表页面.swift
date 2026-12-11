@@ -112,6 +112,31 @@ enum 评论排序方向: String, CaseIterable, Identifiable {
     }
 }
 
+/// 详情页的评论预览：两列时用网格，各行顶部对齐；一列时与原来一样竖排
+struct 评论分栏<Content: View>: View {
+    let 双栏: Bool
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        if 双栏 {
+            LazyVGrid(
+                columns: Array(
+                    repeating: GridItem(.flexible(), spacing: 评论卡片布局.间距, alignment: .top),
+                    count: 2
+                ),
+                alignment: .leading,
+                spacing: 评论卡片布局.间距
+            ) {
+                content
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 评论卡片布局.间距) {
+                content
+            }
+        }
+    }
+}
+
 struct 评论卡片: View {
     let 评论: 视觉小说评论
     var 使用背景模糊 = true
@@ -139,7 +164,8 @@ struct 评论卡片: View {
             if let avatarURL = 评论.avatarURL {
                 CachedAsyncImage(
                     url: URL(string: avatarURL),
-                    contentMode: .fill
+                    contentMode: .fill,
+                    targetMaxPixelSize: 96
                 )
                 .frame(width: 32, height: 32)
                 .clipShape(Circle())
@@ -208,7 +234,9 @@ struct 评论列表页面: View {
     init(vndbID: String, 初始评论: [视觉小说评论] = []) {
         self.vndbID = vndbID
         self.初始评论 = 初始评论
-        _评论列表 = State(initialValue: [])
+        _评论列表 = State(initialValue: 初始评论)
+        _正在加载 = State(initialValue: 初始评论.isEmpty)
+        _已使用初始评论 = State(initialValue: !初始评论.isEmpty)
     }
 
     var body: some View {
@@ -262,7 +290,7 @@ struct 评论列表页面: View {
 
     private func 评论滚动内容(_ 可见评论: [视觉小说评论]) -> some View {
         ScrollView {
-            VStack(spacing: 14) {
+            LazyVStack(spacing: 14) {
                 错误提示
 
                 if 可见评论.isEmpty {
@@ -421,18 +449,18 @@ struct 评论列表页面: View {
     }
 
     private func 加载(forceRefresh: Bool = false) async {
+        if !forceRefresh, 已使用初始评论, !评论列表.isEmpty {
+            正在加载 = false
+            return
+        }
+
         正在加载 = true
         错误信息 = nil
         defer { 正在加载 = false }
 
-        await Task.yield()
-        guard !Task.isCancelled else { return }
-
         if !forceRefresh, !初始评论.isEmpty, !已使用初始评论 {
             已使用初始评论 = true
-            withAnimation(.easeInOut(duration: 0.24)) {
-                评论列表 = 初始评论
-            }
+            评论列表 = 初始评论
             return
         }
 

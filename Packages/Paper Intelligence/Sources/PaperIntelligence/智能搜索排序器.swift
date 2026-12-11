@@ -2,8 +2,8 @@ import Foundation
 
 /// 综合名称匹配和热度给候选打分的小型网络，权重来自模型文件。
 /// 除候选外还有一个“没有合适结果”选项：它的概率高说明输入不像任何一个名字。
-nonisolated struct 智能搜索排序器: Sendable {
-    static let 特征名 = [
+public nonisolated struct 智能搜索排序器: Sendable {
+    public static let 特征名 = [
         "f", "p", "r", "exact", "prefix", "contains", "f_gap", "prior", "prior_gap",
         "is_char", "is_producer", "is_staff", "is_anime", "is_manga", "is_novel",
         "len_ratio", "query_len", "query_cjk",
@@ -40,7 +40,7 @@ nonisolated struct 智能搜索排序器: Sendable {
     private let 空权重: [Float]
     private let 空偏置: Float
 
-    init(数据: Data) throws {
+    public init(数据: Data) throws {
         let 格式 = try JSONDecoder().decode(文件格式.self, from: 数据)
         guard 格式.features == Self.特征名,
               格式.nullFeatures == Self.空特征名,

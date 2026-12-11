@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""列出 Siglus 静态库在 iOS 上用到的第三方 Rust 包及其许可证，供许可页面（deploy/vps/legal）使用。
+"""列出 Siglus 静态库在 iOS 上用到的第三方 Rust 包及其许可证，供许可页面（PaperVN服务/deploy/vps/legal）使用。
 
 用法：Tools/列出Siglus依赖.py（由 Tools/构建Siglus.sh 调用）
 """
@@ -9,7 +9,7 @@ from pathlib import Path
 
 app = Path(__file__).resolve().parent.parent
 crate = app / "Dependencies/Siglus/PaperVNSiglus"
-output = app.parent / "deploy/vps/legal/license/siglus-dependencies.json"
+output = app.parent / "PaperVN服务/deploy/vps/legal/license/siglus-dependencies.json"
 
 meta = json.loads(subprocess.run(
     ["cargo", "metadata", "--format-version", "1", "--filter-platform", "aarch64-apple-ios"],

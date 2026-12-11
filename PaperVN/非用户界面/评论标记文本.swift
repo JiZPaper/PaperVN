@@ -92,19 +92,24 @@ nonisolated enum 评论标记解析 {
         var 位置 = 原文.startIndex
 
         while 位置 < 原文.endIndex {
-            let 字符 = 原文[位置]
-            guard 字符 == "[",
-                  let (标签, 结束位置) = 读取标签(原文, from: 位置) else {
-                解析器.追加文本(String(字符))
-                位置 = 原文.index(after: 位置)
-                continue
-            }
-
-            if 解析器.处理(标签) {
-                位置 = 结束位置
+            if 原文[位置] == "[" {
+                if let (标签, 结束位置) = 读取标签(原文, from: 位置) {
+                    if 解析器.处理(标签) {
+                        位置 = 结束位置
+                    } else {
+                        解析器.追加文本(原文[位置..<结束位置])
+                        位置 = 结束位置
+                    }
+                } else {
+                    let 下一位置 = 原文.index(after: 位置)
+                    解析器.追加文本(原文[位置..<下一位置])
+                    位置 = 下一位置
+                }
             } else {
-                解析器.追加文本(String(原文[位置..<结束位置]))
-                位置 = 结束位置
+                // 一次性切出到下一个 `[` 之间的整段纯文本，避免逐字符分配与 O(N²) 拷贝
+                let 下一个左括号 = 原文[位置...].firstIndex(of: "[") ?? 原文.endIndex
+                解析器.追加文本(原文[位置..<下一个左括号])
+                位置 = 下一个左括号
             }
         }
 
@@ -147,14 +152,18 @@ private nonisolated struct 标记解析器 {
 
     private var 当前样式: 评论行内样式 { 样式栈[样式栈.count - 1] }
 
-    mutating func 追加文本(_ 文本: String) {
+    mutating func 追加文本(_ 文本: Substring) {
         guard 抑制层级 == 0, !文本.isEmpty else { return }
-        if var 末尾 = 片段列表.last, 末尾.样式 == 当前样式 {
-            末尾.文本 += 文本
-            片段列表[片段列表.count - 1] = 末尾
+        if let lastIndex = 片段列表.indices.last, 片段列表[lastIndex].样式 == 当前样式 {
+            // 原地下标修改，保持 Swift Copy-on-Write 缓冲区唯一引用，消除 O(N²) 重分配
+            片段列表[lastIndex].文本.append(contentsOf: 文本)
         } else {
-            片段列表.append(评论文本片段(文本: 文本, 样式: 当前样式))
+            片段列表.append(评论文本片段(文本: String(文本), 样式: 当前样式))
         }
+    }
+
+    mutating func 追加文本(_ 文本: String) {
+        追加文本(文本[...])
     }
 
     mutating func 处理(_ 标签: 标记标签) -> Bool {
@@ -405,29 +414,48 @@ final class 评论标记缓存 {
         let 已解除剧透: Bool
     }
 
-    private var 存储: [String: 评论标记文本] = [:]
-    private var 顺序: [String] = []
-    private var 富文本存储: [富文本缓存键: AttributedString] = [:]
-    private var 富文本顺序: [富文本缓存键] = []
-    private var 合并富文本存储: [合并富文本缓存键: AttributedString] = [:]
-    private var 合并富文本顺序: [合并富文本缓存键] = []
-    private var 预览富文本存储: [合并富文本缓存键: AttributedString] = [:]
-    private var 预览富文本顺序: [合并富文本缓存键] = []
-    private let 上限 = 240
-    private let 富文本上限 = 360
-    private let 合并富文本上限 = 120
-    private let 预览富文本上限 = 120
+    private struct 队列缓存<Key: Hashable, Value> {
+        private var storage: [Key: Value] = [:]
+        private var order: [Key] = []
+        private var head = 0
+        let limit: Int
+
+        init(limit: Int) {
+            self.limit = limit
+        }
+
+        subscript(key: Key) -> Value? {
+            storage[key]
+        }
+
+        mutating func insert(_ value: Value, for key: Key) {
+            if storage[key] == nil {
+                order.append(key)
+            }
+            storage[key] = value
+            while storage.count > limit, head < order.count {
+                let oldest = order[head]
+                head += 1
+                storage.removeValue(forKey: oldest)
+            }
+            if head > 128 && head * 2 >= order.count {
+                order.removeFirst(head)
+                head = 0
+            }
+        }
+    }
+
+    private var 标记缓存 = 队列缓存<String, 评论标记文本>(limit: 400)
+    private var 富文本缓存 = 队列缓存<富文本缓存键, AttributedString>(limit: 1200)
+    private var 合并富文本缓存 = 队列缓存<合并富文本缓存键, AttributedString>(limit: 240)
+    private var 预览富文本缓存 = 队列缓存<合并富文本缓存键, AttributedString>(limit: 240)
 
     private init() {}
 
     func 标记文本(for 原文: String) -> 评论标记文本 {
-        if let 已有 = 存储[原文] { return 已有 }
+        if let 已有 = 标记缓存[原文] { return 已有 }
         let 结果 = 评论标记解析.解析(原文)
-        存储[原文] = 结果
-        顺序.append(原文)
-        if 顺序.count > 上限 {
-            存储.removeValue(forKey: 顺序.removeFirst())
-        }
+        标记缓存.insert(结果, for: 原文)
         return 结果
     }
 
@@ -442,14 +470,10 @@ final class 评论标记缓存 {
             语言代码: 语言代码,
             已解除剧透: 已解除剧透
         )
-        if let 已有 = 富文本存储[键] { return 已有 }
+        if let 已有 = 富文本缓存[键] { return 已有 }
 
         let 结果 = 构建()
-        富文本存储[键] = 结果
-        富文本顺序.append(键)
-        if 富文本顺序.count > 富文本上限 {
-            富文本存储.removeValue(forKey: 富文本顺序.removeFirst())
-        }
+        富文本缓存.insert(结果, for: 键)
         return 结果
     }
 
@@ -464,14 +488,10 @@ final class 评论标记缓存 {
             语言代码: 语言代码,
             已解除剧透: 已解除剧透
         )
-        if let 已有 = 合并富文本存储[键] { return 已有 }
+        if let 已有 = 合并富文本缓存[键] { return 已有 }
 
         let 结果 = 构建()
-        合并富文本存储[键] = 结果
-        合并富文本顺序.append(键)
-        if 合并富文本顺序.count > 合并富文本上限 {
-            合并富文本存储.removeValue(forKey: 合并富文本顺序.removeFirst())
-        }
+        合并富文本缓存.insert(结果, for: 键)
         return 结果
     }
 
@@ -485,603 +505,10 @@ final class 评论标记缓存 {
             语言代码: 语言代码,
             已解除剧透: false
         )
-        if let 已有 = 预览富文本存储[键] { return 已有 }
+        if let 已有 = 预览富文本缓存[键] { return 已有 }
 
         let 结果 = 构建()
-        预览富文本存储[键] = 结果
-        预览富文本顺序.append(键)
-        if 预览富文本顺序.count > 预览富文本上限 {
-            预览富文本存储.removeValue(forKey: 预览富文本顺序.removeFirst())
-        }
+        预览富文本缓存.insert(结果, for: 键)
         return 结果
-    }
-}
-
-struct 评论正文: View {
-    let 原文: String
-    var 字体: Font = .callout
-    var 语言代码: String? = nil
-    var 预先布局完整正文 = true
-
-    @State private var 已解除剧透 = false
-    @State private var 已展开 = false
-    @State private var 完整高度: CGFloat = 0
-    @State private var 收起高度: CGFloat = 0
-    @ScaledMetric(relativeTo: .callout) private var 日文额外行距: CGFloat = 4
-
-    private var 展开动画: Animation {
-        .smooth(duration: 0.34, extraBounce: 0)
-    }
-
-    var body: some View {
-        let 内容 = 评论标记缓存.shared.标记文本(for: 原文)
-        let 需要解除剧透 = 内容.含剧透 && !已解除剧透
-
-        VStack(alignment: .leading, spacing: 6) {
-            正文层(内容)
-                .animation(展开动画, value: 已展开)
-
-            if 应显示更多按钮 {
-                Button {
-                    withAnimation(展开动画) {
-                        已展开.toggle()
-                    }
-                } label: {
-                    Text(已展开 ? "收起" : "更多")
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .contentTransition(.opacity)
-                }
-                .buttonStyle(.plain)
-                .padding(.vertical, 2)
-                .accessibilityLabel(已展开 ? "收起评论" : "展开评论")
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            guard 需要解除剧透 else { return }
-            withAnimation(.easeInOut(duration: 0.2)) { 已解除剧透 = true }
-        }
-        .accessibilityHint(需要解除剧透 ? Text("轻点以显示剧透内容") : Text(verbatim: ""))
-        .animation(.easeInOut(duration: 0.2), value: 已解除剧透)
-    }
-
-    private var 应显示更多按钮: Bool {
-        guard 预先布局完整正文 else { return 可能需要更多按钮 }
-        return 完整高度 > 0 && 收起高度 > 0 && 完整高度 > 收起高度 + 1
-    }
-
-    private var 可能需要更多按钮: Bool {
-        评论标记缓存.shared.标记文本(for: 原文).预估行数 > 6
-    }
-
-    private var 评论语言是日文: Bool {
-        let 语言 = 语言代码?
-            .replacingOccurrences(of: "_", with: "-")
-            .lowercased()
-        return 语言 == "ja" || 语言 == "ja-jp"
-    }
-
-    private func 正文层(_ 内容: 评论标记文本) -> some View {
-        ZStack(alignment: .topLeading) {
-            if 预先布局完整正文 || 已展开 {
-                完整正文(内容)
-                    .opacity(已展开 ? 1 : 0)
-                    .transition(.opacity)
-                    .background {
-                        GeometryReader { proxy in
-                            Color.clear.preference(
-                                key: 评论正文完整高度Key.self,
-                                value: proxy.size.height
-                            )
-                        }
-                    }
-            }
-
-            if 预先布局完整正文 || !已展开 {
-                收起正文(内容)
-                    .opacity(已展开 ? 0 : 1)
-                    .transition(.opacity)
-                    .background {
-                        GeometryReader { proxy in
-                            Color.clear.preference(
-                                key: 评论正文收起高度Key.self,
-                                value: proxy.size.height
-                            )
-                        }
-                    }
-            }
-        }
-        .frame(
-            maxWidth: .infinity,
-            minHeight: 0,
-            alignment: .topLeading
-        )
-        .frame(
-            height: 已展开
-                ? (完整高度 > 0 ? 完整高度 : nil)
-                : (收起高度 > 0 ? 收起高度 : nil),
-            alignment: .topLeading
-        )
-        .clipped()
-        .onPreferenceChange(评论正文收起高度Key.self) {
-            收起高度 = $0
-        }
-        .onPreferenceChange(评论正文完整高度Key.self) {
-            完整高度 = $0
-        }
-    }
-
-    @ViewBuilder
-    private func 收起正文(_ 内容: 评论标记文本) -> some View {
-        if 预先布局完整正文 {
-            合并正文文本(内容)
-                .lineLimit(6)
-                .lineSpacing(评论语言是日文 ? 日文额外行距 : 0)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        } else {
-            轻量预览文本(内容)
-                .lineLimit(6)
-                .lineSpacing(评论语言是日文 ? 日文额外行距 : 0)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private func 轻量预览文本(_ 内容: 评论标记文本) -> Text {
-        let 结果 = 评论标记缓存.shared.预览富文本(
-            for: 原文,
-            语言代码: 语言代码
-        ) {
-            var 富文本 = AttributedString(内容.纯文本)
-            富文本.font = 评论预览字体
-            评论文字语言标记.应用(
-                to: &富文本,
-                文本原文: 内容.纯文本,
-                语言代码: 语言代码,
-                日文字体: .custom("HiraginoSans-W4", size: 17, relativeTo: .callout),
-                日文字体名称: "HiraginoSans-W4",
-                中文字体: .custom("PingFangSC-Regular", size: 17, relativeTo: .callout)
-            )
-            return 富文本
-        }
-        return Text(结果)
-    }
-
-    private var 评论预览字体: Font {
-        let 语言 = 语言代码?
-            .replacingOccurrences(of: "_", with: "-")
-            .lowercased()
-        switch 语言 {
-        case "ja", "ja-jp":
-            return 字体
-        case "zh", "zh-hans", "zh-cn", "zh-sg":
-            return .custom("PingFangSC-Regular", size: 17, relativeTo: .callout)
-        case "zh-hant", "zh-tw", "zh-hk", "zh-mo":
-            return .custom("PingFangTC-Regular", size: 17, relativeTo: .callout)
-        case "ko", "ko-kr":
-            return .custom("AppleSDGothicNeo-Regular", size: 17, relativeTo: .callout)
-        default:
-            return 字体
-        }
-    }
-
-    private func 完整正文(_ 内容: 评论标记文本) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(内容.块列表) { 块 in
-                块视图(块)
-            }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func 合并正文文本(_ 内容: 评论标记文本) -> Text {
-        let 结果 = 评论标记缓存.shared.合并富文本(
-            for: 原文,
-            语言代码: 语言代码,
-            已解除剧透: 已解除剧透
-        ) {
-            var 合并结果 = AttributedString()
-            for (索引, 块) in 内容.块列表.enumerated() {
-                if 索引 > 0 {
-                    合并结果 += AttributedString("\n\n")
-                }
-                if case .列表项(let 标号) = 块.类型 {
-                    var 前缀 = AttributedString("\(标号 ?? "•") ")
-                    前缀.font = 字体.weight(.semibold)
-                    前缀.foregroundColor = .secondary
-                    合并结果 += 前缀
-                }
-                合并结果 += 富文本(块)
-            }
-            return 合并结果
-        }
-        return Text(结果)
-    }
-
-    @ViewBuilder
-    private func 块视图(_ 块: 评论文本块) -> some View {
-        switch 块.类型 {
-        case .分隔线:
-            Divider()
-                .padding(.vertical, 2)
-        case .引用:
-            HStack(alignment: .top, spacing: 8) {
-                Capsule(style: .continuous)
-                    .fill(Color.secondary.opacity(0.45))
-                    .frame(width: 3)
-                文本视图(块)
-                    .foregroundStyle(.secondary)
-            }
-        case .代码:
-            文本视图(块)
-                .padding(10)
-                .background(
-                    Color.secondary.opacity(0.12),
-                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                )
-        case .列表项(let 标号):
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(verbatim: 标号 ?? "•")
-                    .font(字体.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                文本视图(块)
-            }
-        case .正文, .标题:
-            文本视图(块)
-        }
-    }
-
-    private func 文本视图(_ 块: 评论文本块) -> some View {
-        Text(富文本(块))
-            .lineSpacing(评论语言是日文 ? 日文额外行距 : 0)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func 基准字体(_ 块: 评论文本块) -> Font {
-        switch 块.类型 {
-        case .标题(let 级别):
-            switch 级别 {
-            case 1: return .title3.weight(.bold)
-            case 2: return .headline
-            default: return .subheadline.weight(.semibold)
-            }
-        case .代码:
-            return .system(.footnote, design: .monospaced)
-        default:
-            return 字体
-        }
-    }
-
-    private func 富文本(_ 块: 评论文本块) -> AttributedString {
-        评论标记缓存.shared.富文本(
-            for: 块,
-            语言代码: 语言代码,
-            已解除剧透: 已解除剧透
-        ) {
-            var 结果 = AttributedString()
-            for 片段 in 块.片段 {
-                var 部分 = AttributedString(片段.文本)
-                部分.font = 评论基准字体(for: 块)
-                var 强调: InlinePresentationIntent = []
-                if 片段.样式.粗体 { 强调.insert(.stronglyEmphasized) }
-                if 片段.样式.斜体 { 强调.insert(.emphasized) }
-                if !强调.isEmpty { 部分.inlinePresentationIntent = 强调 }
-                if 片段.样式.下划线 { 部分.underlineStyle = .single }
-                if 片段.样式.删除线 { 部分.strikethroughStyle = .single }
-                if let 链接 = 片段.样式.链接 { 部分.link = 链接 }
-                if 片段.样式.剧透 {
-                    if 已解除剧透 {
-                        部分.backgroundColor = .secondary.opacity(0.22)
-                    } else {
-                        部分.foregroundColor = .clear
-                        部分.backgroundColor = .secondary.opacity(0.55)
-                    }
-                }
-                结果 += 部分
-            }
-
-            评论文字语言标记.应用(
-                to: &结果,
-                文本原文: 块.片段.map(\.文本).joined(),
-                语言代码: 语言代码,
-                日文字体: 日文字体(for: 块),
-                日文字体名称: 日文字体名称(for: 块),
-                中文字体: 中文字体(for: 块)
-            )
-            return 结果
-        }
-    }
-
-    private func 评论基准字体(for 块: 评论文本块) -> Font {
-        let 样式: Font.TextStyle
-        switch 块.类型 {
-        case .标题(let 级别):
-            样式 = 级别 == 1 ? .title3 : (级别 == 2 ? .headline : .subheadline)
-        case .代码:
-            样式 = .footnote
-        default:
-            样式 = .callout
-        }
-
-        let 语言 = 语言代码?
-            .replacingOccurrences(of: "_", with: "-")
-            .lowercased()
-        let 字体名称: String?
-        switch 语言 {
-        case "zh", "zh-hans", "zh-cn", "zh-sg":
-            字体名称 = "PingFangSC-Regular"
-        case "zh-hant", "zh-tw", "zh-hk", "zh-mo":
-            字体名称 = "PingFangTC-Regular"
-        case "ko", "ko-kr":
-            字体名称 = "AppleSDGothicNeo-Regular"
-        case "ja", "ja-jp":
-            字体名称 = nil
-        default:
-            字体名称 = nil
-        }
-        guard let 字体名称 else { return 基准字体(块) }
-        let 字体 = Font.custom(字体名称, size: 17, relativeTo: 样式)
-        switch 块.类型 {
-        case .标题(let 级别):
-            return 字体.weight(级别 == 1 ? .bold : (级别 == 2 ? .semibold : .medium))
-        case .代码:
-            return 基准字体(块)
-        default:
-            return 字体
-        }
-    }
-
-    private func 日文字体(for 块: 评论文本块) -> Font {
-        let 相对样式: Font.TextStyle
-        switch 块.类型 {
-            case .标题(let 级别):
-            相对样式 = 级别 == 1 ? .title3 : (级别 == 2 ? .headline : .subheadline)
-        case .代码:
-            相对样式 = .footnote
-        default:
-            相对样式 = .callout
-        }
-        return .custom(日文字体名称(for: 块), size: 17, relativeTo: 相对样式)
-    }
-
-    private func 日文字体名称(for 块: 评论文本块) -> String {
-        switch 块.类型 {
-        case .标题(let 级别):
-            switch 级别 {
-            case 1: return "HiraginoSans-W6"
-            case 2: return "HiraginoSans-W5"
-            default: return "HiraginoSans-W4"
-            }
-        default:
-            return "HiraginoSans-W4"
-        }
-    }
-
-    private func 中文字体(for 块: 评论文本块) -> Font {
-        let 样式: Font.TextStyle
-        switch 块.类型 {
-        case .标题(let 级别):
-            样式 = 级别 == 1 ? .title3 : (级别 == 2 ? .headline : .subheadline)
-        case .代码:
-            return 基准字体(块)
-        default:
-            样式 = .callout
-        }
-
-        let 字体 = Font.custom("PingFangSC-Regular", size: 17, relativeTo: 样式)
-        switch 块.类型 {
-        case .标题(let 级别):
-            return 字体.weight(级别 == 1 ? .bold : (级别 == 2 ? .semibold : .medium))
-        default:
-            return 字体
-        }
-    }
-}
-
-private enum 评论文字语言标记 {
-    private static let 日文词组正则 = try! NSRegularExpression(
-        pattern: "[\\p{Hiragana}\\p{Katakana}\\uFF66-\\uFF9D]+"
-    )
-    private static let 日文文字正则 = try! NSRegularExpression(
-        pattern: "[\\p{Hiragana}\\p{Katakana}\\p{Han}\\u3000-\\u303F\\uFF66-\\uFF9D]+"
-    )
-    private static let 句末字符: Set<Character> = Set("。！？!?；;：:\n\r.")
-
-    static func 应用(
-        to 文本: inout AttributedString,
-        文本原文: String,
-        语言代码: String?,
-        日文字体: Font,
-        日文字体名称: String,
-        中文字体: Font
-    ) {
-        let 语言 = 语言代码?.replacingOccurrences(of: "_", with: "-").lowercased()
-
-        switch 语言 {
-        case "ja", "ja-jp":
-            文本.languageIdentifier = "ja"
-            标记日文文字(
-                文本原文: 文本原文,
-                文本: &文本,
-                日文字体: 日文字体,
-                日文字体名称: 日文字体名称,
-                中文字体: 中文字体
-            )
-        case "zh", "zh-hans", "zh-cn", "zh-sg":
-            文本.languageIdentifier = "zh-Hans"
-            标记日文假名(文本原文: 文本原文, 文本: &文本, 字体: 日文字体)
-        case "zh-hant", "zh-tw", "zh-hk", "zh-mo":
-            文本.languageIdentifier = "zh-Hant"
-            标记日文假名(文本原文: 文本原文, 文本: &文本, 字体: 日文字体)
-        case "ko", "ko-kr":
-            文本.languageIdentifier = "ko"
-            标记日文假名(文本原文: 文本原文, 文本: &文本, 字体: 日文字体)
-        case "en", "en-us", "en-gb":
-            文本.languageIdentifier = "en"
-            标记日文假名(文本原文: 文本原文, 文本: &文本, 字体: 日文字体)
-        default:
-            标记日文假名(文本原文: 文本原文, 文本: &文本, 字体: 日文字体)
-        }
-    }
-
-    private static func 标记日文假名(
-        文本原文: String,
-        文本: inout AttributedString,
-        字体: Font
-    ) {
-        guard 文本原文.unicodeScalars.contains(where: { scalar in
-            switch scalar.value {
-            case 0x3040...0x30FF, 0x31F0...0x31FF, 0xFF66...0xFF9D:
-                return true
-            default:
-                return false
-            }
-        }) else { return }
-
-        标记(
-            nil,
-            正则: 日文词组正则,
-            文本原文: 文本原文,
-            文本: &文本,
-            字体: 字体
-        )
-    }
-
-    private static func 标记日文文字(
-        文本原文: String,
-        文本: inout AttributedString,
-        日文字体: Font,
-        日文字体名称: String,
-        中文字体: Font
-    ) {
-        guard 文本原文.unicodeScalars.contains(where: { scalar in
-            switch scalar.value {
-            case 0x3000...0x30FF, 0x31F0...0x31FF,
-                 0x3400...0x4DBF, 0x4E00...0x9FFF,
-                 0xF900...0xFAFF, 0xFF66...0xFF9D:
-                return true
-            default:
-                return false
-            }
-        }) else { return }
-
-        标记(
-            nil,
-            正则: 日文文字正则,
-            文本原文: 文本原文,
-            文本: &文本,
-            字体: 日文字体
-        )
-
-        标记中文句子(
-            文本原文: 文本原文,
-            文本: &文本,
-            日文字体名称: 日文字体名称,
-            字体: 中文字体
-        )
-    }
-
-    private static func 标记中文句子(
-        文本原文: String,
-        文本: inout AttributedString,
-        日文字体名称: String,
-        字体: Font
-    ) {
-        var 句子起点 = 文本原文.startIndex
-        var 游标 = 句子起点
-
-        while 游标 < 文本原文.endIndex {
-            let 下一位置 = 文本原文.index(after: 游标)
-            if 句末字符.contains(文本原文[游标]) {
-                标记中文句子(
-                    文本原文: 文本原文,
-                    文本: &文本,
-                    范围: 句子起点..<下一位置,
-                    日文字体名称: 日文字体名称,
-                    字体: 字体
-                )
-                句子起点 = 下一位置
-            }
-            游标 = 下一位置
-        }
-
-        if 句子起点 < 文本原文.endIndex {
-            标记中文句子(
-                文本原文: 文本原文,
-                文本: &文本,
-                范围: 句子起点..<文本原文.endIndex,
-                日文字体名称: 日文字体名称,
-                字体: 字体
-            )
-        }
-    }
-
-    private static func 标记中文句子(
-        文本原文: String,
-        文本: inout AttributedString,
-        范围: Range<String.Index>,
-        日文字体名称: String,
-        字体: Font
-    ) {
-        let 句子 = 文本原文[范围]
-        guard 标题工具.日文句子需要中文字体(
-            句子,
-            日文字体名称: 日文字体名称
-        ) else {
-            return
-        }
-
-        let NS范围 = NSRange(范围, in: 文本原文)
-        for 匹配 in 日文文字正则.matches(
-            in: 文本原文,
-            range: NS范围
-        ) {
-            guard let 属性范围 = Range(匹配.range, in: 文本) else { continue }
-            文本[属性范围].languageIdentifier = "zh-Hans"
-            文本[属性范围].font = 字体
-        }
-    }
-
-    private static func 标记(
-        _ 语言: String?,
-        正则: NSRegularExpression,
-        文本原文: String,
-        文本: inout AttributedString,
-        字体: Font? = nil
-    ) {
-        let NSString文本 = 文本原文 as NSString
-        for 匹配 in 正则.matches(
-            in: 文本原文,
-            range: NSRange(location: 0, length: NSString文本.length)
-        ) {
-            guard let 范围 = Range(匹配.range, in: 文本) else { continue }
-            if let 语言 {
-                文本[范围].languageIdentifier = 语言
-            }
-            if let 字体 {
-                文本[范围].font = 字体
-            }
-        }
-    }
-}
-
-private struct 评论正文收起高度Key: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
-private struct 评论正文完整高度Key: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
     }
 }

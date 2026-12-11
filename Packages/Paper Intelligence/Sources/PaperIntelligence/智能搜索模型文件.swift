@@ -3,23 +3,25 @@ import Foundation
 public nonisolated enum 智能搜索模型错误: LocalizedError {
     case 文件无效
     case 缺少数据(String)
+    case 服务器响应无效
 
+    /// 文案在 App 的字符串表里（PaperVN 的 Localizable），在其他 App 里显示键本身（简体中文）。
     public var errorDescription: String? {
         switch self {
-        case .文件无效:
-            return "智能搜索模型文件无效或格式版本不受支持。"
-        case let .缺少数据(名称):
-            return "智能搜索模型文件缺少数据：\(名称)。"
+        case .文件无效, .缺少数据:
+            return String(localized: "智能搜索模型文件已损坏，请重新下载。", bundle: .main)
+        case .服务器响应无效:
+            return String(localized: "无法从服务器下载智能搜索模型。", bundle: .main)
         }
     }
 }
 
 /// 以只读方式映射整个文件；索引数据直接从映射内存读取，不复制进内存。
-nonisolated final class 只读映射文件: @unchecked Sendable {
-    let 起点: UnsafeRawPointer
-    let 长度: Int
+public nonisolated final class 只读映射文件: @unchecked Sendable {
+    public let 起点: UnsafeRawPointer
+    public let 长度: Int
 
-    init(url: URL) throws {
+    public init(url: URL) throws {
         let 描述符 = open(url.path, O_RDONLY)
         guard 描述符 >= 0 else { throw CocoaError(.fileReadNoSuchFile) }
         defer { close(描述符) }
@@ -46,7 +48,7 @@ public nonisolated struct 智能搜索模型文件: @unchecked Sendable {
     /// 2：纯名称模糊匹配（名称索引 + 排序器），不再包含查询编码器。
     /// 3：加入动画、漫画、轻小说条目（排在制作人员之后，编号是 MAL ID）。
     /// 4：加入读音索引、名字标记、条目的静态特征，排序器的特征也随之改变；只支持这一版。
-    public static let 支持的格式版本: ClosedRange<UInt32> = 4...4
+    public static let 支持的格式版本: ClosedRange<UInt32> = 4...5
 
     public nonisolated struct 段: Decodable, Sendable {
         public let offset: Int
@@ -55,7 +57,10 @@ public nonisolated struct 智能搜索模型文件: @unchecked Sendable {
 
     public nonisolated struct 头信息: Decodable, Sendable {
         public let formatVersion: Int
+        /// 格式 5 是名称库的版本。
         public let modelIdentifier: String
+        /// 排序器的标识（训练时的模型标识，格式 5 才有）。
+        public let rankerIdentifier: String?
         public let visualNovelCount: Int
         public let characterCount: Int
         public let producerCount: Int
@@ -122,7 +127,7 @@ public nonisolated struct 智能搜索模型文件: @unchecked Sendable {
         return try? 读取头(开头).modelIdentifier
     }
 
-    func 原始段(_ 名称: String) throws -> UnsafeRawBufferPointer {
+    public func 原始段(_ 名称: String) throws -> UnsafeRawBufferPointer {
         guard let 段 = 头.sections[名称],
               段.offset >= 0,
               段.offset + 段.length <= 文件.长度 else {
@@ -131,7 +136,7 @@ public nonisolated struct 智能搜索模型文件: @unchecked Sendable {
         return UnsafeRawBufferPointer(start: 文件.起点 + 段.offset, count: 段.length)
     }
 
-    func 数组段<元素>(_ 名称: String, 类型: 元素.Type) throws -> UnsafeBufferPointer<元素> {
+    public func 数组段<元素>(_ 名称: String, 类型: 元素.Type) throws -> UnsafeBufferPointer<元素> {
         let 原始 = try 原始段(名称)
         guard 原始.count % MemoryLayout<元素>.stride == 0 else {
             throw 智能搜索模型错误.缺少数据(名称)
@@ -139,8 +144,19 @@ public nonisolated struct 智能搜索模型文件: @unchecked Sendable {
         return 原始.bindMemory(to: 元素.self)
     }
 
-    func 数据段(_ 名称: String) throws -> Data {
+    public func 数据段(_ 名称: String) throws -> Data {
         Data(try 原始段(名称))
+    }
+
+    /// 请系统把这些段先读进缓存（只是提示，不阻塞，系统在后台按顺序读）。
+    /// 文件是映射的：App 被彻底退出、缓存又被系统清掉以后，第一次搜索要从存储里零散地读几十 MB，结果出来前一直是占位卡片。
+    public func 预读(_ 名称: [String]) {
+        let 页 = Int(getpagesize())
+        for 名 in 名称 {
+            guard let 段 = 头.sections[名], 段.length > 0, 段.offset + 段.length <= 文件.长度 else { continue }
+            let 起点 = 段.offset / 页 * 页
+            madvise(UnsafeMutableRawPointer(mutating: 文件.起点 + 起点), 段.offset + 段.length - 起点, MADV_WILLNEED)
+        }
     }
 }
 

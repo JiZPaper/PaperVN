@@ -67,9 +67,6 @@ nonisolated struct 活动地区国家: Hashable, Identifiable, Sendable {
     var id: String { code }
     var regionIDs: Set<String> { Set(regions.map(\.identifier)) }
 
-    var isFullySelectedByDefault: Bool {
-        !regions.isEmpty
-    }
 }
 
 private nonisolated struct 活动地区资源项目: Decodable, Sendable {

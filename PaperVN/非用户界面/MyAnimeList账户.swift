@@ -82,46 +82,26 @@ enum MyAnimeList错误: LocalizedError {
 }
 
 private struct MyAnimeListOAuth凭据存储 {
-    private let service = "com.jizpaper.PaperVN.mal-oauth"
-    private let account = "session"
-
-    private var query: [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-    }
+    private let store = 钥匙串凭据存储<MyAnimeListOAuth凭据>(service: "com.jizpaper.PaperVN.mal-oauth")
 
     func read() throws -> MyAnimeListOAuth凭据? {
-        var query = query
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = item as? Data else {
+        do {
+            return try store.read()
+        } catch let 平台账户错误.keychain(status) {
             throw MyAnimeList错误.keychain(status)
         }
-        return try JSONDecoder().decode(MyAnimeListOAuth凭据.self, from: data)
     }
 
     func save(_ credentials: MyAnimeListOAuth凭据) throws {
-        let values: [String: Any] = [
-            kSecValueData as String: try JSONEncoder().encode(credentials),
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]
-        let updateStatus = SecItemUpdate(query as CFDictionary, values as CFDictionary)
-        if updateStatus == errSecSuccess { return }
-        guard updateStatus == errSecItemNotFound else { throw MyAnimeList错误.keychain(updateStatus) }
-        var newItem = query
-        values.forEach { newItem[$0.key] = $0.value }
-        let addStatus = SecItemAdd(newItem as CFDictionary, nil)
-        guard addStatus == errSecSuccess else { throw MyAnimeList错误.keychain(addStatus) }
+        do {
+            try store.save(credentials)
+        } catch let 平台账户错误.keychain(status) {
+            throw MyAnimeList错误.keychain(status)
+        }
     }
 
     func delete() {
-        SecItemDelete(query as CFDictionary)
+        store.delete()
     }
 }
 
@@ -401,7 +381,9 @@ final class MyAnimeList账户: ObservableObject {
     private static func perform(_ request: URLRequest) async throws -> Data {
         var request = request
         request.timeoutInterval = 20
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await 资料库同步请求.发送(允许: request.httpMethod != "POST") {
+            try await URLSession.shared.data(for: request)
+        }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200...299).contains(status) else {
             struct 错误内容: Decodable { let error: String?; let message: String? }
@@ -499,7 +481,7 @@ private struct MyAnimeList列表页: Decodable {
 
 /// MAL 列表里的一条记录，已经整理成本地资料库需要的字段。
 struct MyAnimeList列表项: Sendable {
-    enum 种类: String, Sendable {
+    enum 种类: String, Codable, Sendable {
         case anime
         case manga
 
@@ -566,7 +548,8 @@ struct MyAnimeList列表项: Sendable {
         标题 = raw.node.title
         日文标题 = raw.node.alternativeTitles?.ja
         英文标题 = raw.node.alternativeTitles?.en
-        封面地址 = raw.node.mainPicture?.large ?? raw.node.mainPicture?.medium
+        // MAL 的图片太小，换成映射里 Bangumi 条目的封面（见 作品封面）
+        封面地址 = 作品封面.选择([raw.node.mainPicture?.large, raw.node.mainPicture?.medium], malID: raw.node.id, 类型: 类型)
         状态 = 种类.status(from: raw.listStatus?.status)
         评分 = raw.listStatus?.score ?? 0
         进度 = kind == .anime
@@ -632,7 +615,7 @@ extension MyAnimeList账户 {
                 case mediaType = "media_type"
                 case mainPicture = "main_picture"
             }
-            var 候选: 匹配候选 {
+            func 候选(_ 类型: 作品类型) -> 匹配候选 {
                 // MAL 的 title 是罗马字，ja 字段是原名
                 let native = alternativeTitles?.ja.flatMap { $0.isEmpty || $0 == title ? nil : $0 }
                 return 匹配候选(
@@ -640,7 +623,7 @@ extension MyAnimeList账户 {
                     标题: native ?? title, 标题语言: native == nil ? "ja-Latn" : "ja",
                     其他标题: native == nil ? nil : title, 其他标题语言: "ja-Latn",
                     年份: startDate.flatMap { Int($0.prefix(4)) },
-                    封面: mainPicture?.medium.flatMap(URL.init(string:)),
+                    封面: 作品封面.选择([mainPicture?.medium], malID: id, 类型: 类型).flatMap(URL.init(string:)),
                     种类: mediaType.map { $0.replacingOccurrences(of: "_", with: " ").uppercased() }
                 )
             }
@@ -653,7 +636,7 @@ extension MyAnimeList账户 {
         guard accessToken != nil || MyAnimeListOAuth配置.isConfigured else { throw 平台账户错误.notLoggedIn("MyAnimeList") }
         if let id = 匹配候选编号(query, 链接: "myanimelist.net/\(kind)/") {
             let work = try await Self.get("\(kind)/\(id)", query: [fields], accessToken: accessToken, as: 作品.self)
-            return [work.候选]
+            return [work.候选(type)]
         }
         let text = String(query.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64))
         guard text.count >= 3 else { return [] }
@@ -663,7 +646,7 @@ extension MyAnimeList账户 {
             fields,
             URLQueryItem(name: "nsfw", value: "true"),
         ], accessToken: accessToken, as: 结果.self)
-        return found.data.map(\.node.候选)
+        return found.data.map { $0.node.候选(type) }
     }
 }
 

@@ -118,6 +118,32 @@ nonisolated struct 沉浸封面渐变方案: Equatable, Sendable {
         ]
     )
 
+    /// 紧凑宽度、封面延伸到信息区下方，且页面侧边有竖向栏（iPhone Duo 合上时）。
+    /// 卡片两侧露出的封面不被玻璃挡住，清晰层随 `紧凑延伸` 整体上移 0.05，模糊在第一张卡片上半部分开始；
+    /// 0.6 之后的节点和整体渐隐保持不变。
+    static let 紧凑延伸侧栏 = Self(
+        sharp: [
+            .init(1, at: 0), .init(1, at: 0.27), .init(0.78, at: 0.32),
+            .init(0.38, at: 0.39), .init(0, at: 0.49)
+        ],
+        mediumBlurRadius: 16,
+        medium: [
+            .init(0, at: 0.25), .init(0.5, at: 0.34), .init(1, at: 0.49),
+            .init(1, at: 0.74), .init(0.46, at: 0.88), .init(0, at: 1)
+        ],
+        heavyBlurRadius: 36,
+        heavy: [
+            .init(0, at: 0.53), .init(0.4, at: 0.66), .init(1, at: 0.78),
+            .init(1, at: 0.88), .init(0.36, at: 0.97), .init(0, at: 1)
+        ],
+        fade: 紧凑延伸.fade
+    )
+
+    /// 紧凑宽度、封面延伸到信息区下方；侧边有竖向栏时模糊提前开始。
+    static func 紧凑延伸(有侧边栏: Bool) -> Self {
+        有侧边栏 ? 紧凑延伸侧栏 : 紧凑延伸
+    }
+
     /// 紧凑宽度、封面只覆盖标题区。
     static let 紧凑标准 = Self(
         sharp: [
@@ -448,7 +474,8 @@ nonisolated enum 沉浸文字配色判定 {
         分组 groups: [String: String],
         表面 surfaces: [String: 沉浸取样表面] = [:],
         统一 unified: [String: String] = [:],
-        背景 background: 沉浸详情背景色调? = nil
+        背景 background: 沉浸详情背景色调? = nil,
+        封面已展开: Bool = false
     ) -> [String: 沉浸玻璃文字取样结果] {
         func canTint(_ key: String) -> Bool {
             (surfaces[key] ?? .透明玻璃) == .透明玻璃
@@ -543,12 +570,16 @@ nonisolated enum 沉浸文字配色判定 {
                 ? decision.tint
                 : groupTint["\(group).\(decision.usesDark)"] ?? decision.tint
             let glassTint: 沉浸详情玻璃色调?
+            // 纯白、纯黑封面上玻璃整块着色；封面展开后卡片背后是模糊封面和系统背景，
+            // 取样常落在封面之外得到纯白，不按单色处理，否则卡片会变成不透明色块。
             if !canTint(key) {
                 glassTint = nil
-            } else if stats.样本数 >= 最低单色样本数,
+            } else if !封面已展开,
+               stats.样本数 >= 最低单色样本数,
                stats.接近白色占比 >= 单色覆盖率 {
                 glassTint = .init(明暗: .white, 不透明度: 1)
-            } else if stats.样本数 >= 最低单色样本数,
+            } else if !封面已展开,
+                      stats.样本数 >= 最低单色样本数,
                       stats.接近黑色占比 >= 单色覆盖率 {
                 glassTint = .init(明暗: .black, 不透明度: 1)
             } else if tint > 0 {
@@ -1241,13 +1272,19 @@ nonisolated final class 沉浸封面文字分析缓存: @unchecked Sendable {
             return collected
         }
         guard !Task.isCancelled else { return [:] }
-        return 协调(jobs: jobs, statistics: statistics, background: request.background)
+        return 协调(
+            jobs: jobs,
+            statistics: statistics,
+            background: request.background,
+            封面已展开: request.geometry.封面已展开
+        )
     }
 
     private nonisolated static func 协调(
         jobs: [区域任务],
         statistics: [沉浸取样亮度统计?],
-        background: 沉浸详情背景色调
+        background: 沉浸详情背景色调,
+        封面已展开: Bool
     ) -> [String: 沉浸玻璃文字取样结果] {
         var metrics: [String: 沉浸取样亮度统计] = [:]
         var groups: [String: String] = [:]
@@ -1265,7 +1302,8 @@ nonisolated final class 沉浸封面文字分析缓存: @unchecked Sendable {
             分组: groups,
             表面: surfaces,
             统一: unified,
-            背景: background
+            背景: background,
+            封面已展开: 封面已展开
         )
     }
 
@@ -1280,7 +1318,12 @@ nonisolated final class 沉浸封面文字分析缓存: @unchecked Sendable {
             if Task.isCancelled { return [:] }
             statistics.append(model.statistics(in: job.region, surface: job.surface))
         }
-        return 协调(jobs: jobs, statistics: statistics, background: request.background)
+        return 协调(
+            jobs: jobs,
+            statistics: statistics,
+            background: request.background,
+            封面已展开: request.geometry.封面已展开
+        )
     }
 
     nonisolated func prepare(data: Data, for url: URL) async {
@@ -1426,13 +1469,13 @@ final class 沉浸封面文字取样任务协调器 {
         for request: 沉浸封面文字取样请求,
         apply: @MainActor (沉浸封面文字取样请求, [String: 沉浸玻璃文字取样结果]) -> Void
     ) {
-        #if DEBUG
+        #if DEBUG && os(iOS)
         let samples = 沉浸取样校准器.shared.校准用结果(computed)
         #else
         let samples = computed
         #endif
         apply(request, samples)
-        #if DEBUG
+        #if DEBUG && os(iOS)
         沉浸取样校准器.shared.安排校准(名称: 校准名称, samples: samples)
         #endif
     }

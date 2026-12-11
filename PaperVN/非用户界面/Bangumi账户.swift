@@ -114,62 +114,31 @@ private enum Bangumi账户错误: LocalizedError {
 
     var isTransient: Bool {
         guard case let .service(statusCode, _) = self else { return false }
-        return statusCode == 429 || (500..<600).contains(statusCode)
+        return statusCode == 408 || statusCode == 429 || (500..<600).contains(statusCode)
     }
 }
 
 private struct BangumiOAuth凭据存储 {
-    private let service = "com.jizpaper.PaperVN.bangumi-oauth"
-    private let account = "session"
+    private let store = 钥匙串凭据存储<BangumiOAuth凭据>(service: "com.jizpaper.PaperVN.bangumi-oauth")
 
     func read() throws -> BangumiOAuth凭据? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = item as? Data else {
+        do {
+            return try store.read()
+        } catch let 平台账户错误.keychain(status) {
             throw Bangumi账户错误.keychain(status)
         }
-        return try JSONDecoder().decode(BangumiOAuth凭据.self, from: data)
     }
 
     func save(_ credentials: BangumiOAuth凭据) throws {
-        let data = try JSONEncoder().encode(credentials)
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account
-        ]
-        let values: [String: Any] = [
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        ]
-        let updateStatus = SecItemUpdate(query as CFDictionary, values as CFDictionary)
-        if updateStatus == errSecSuccess { return }
-        guard updateStatus == errSecItemNotFound else {
-            throw Bangumi账户错误.keychain(updateStatus)
-        }
-        var newItem = query
-        values.forEach { newItem[$0.key] = $0.value }
-        let addStatus = SecItemAdd(newItem as CFDictionary, nil)
-        guard addStatus == errSecSuccess else {
-            throw Bangumi账户错误.keychain(addStatus)
+        do {
+            try store.save(credentials)
+        } catch let 平台账户错误.keychain(status) {
+            throw Bangumi账户错误.keychain(status)
         }
     }
 
     func delete() {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account
-        ]
-        SecItemDelete(query as CFDictionary)
+        store.delete()
     }
 }
 
@@ -177,8 +146,44 @@ private struct BangumiOAuth凭据存储 {
 final class Bangumi账户: NSObject, ObservableObject {
 
     private actor 访问令牌中心 {
-        func 有效访问令牌() async -> String? {
-            await Bangumi账户.读取并刷新访问令牌()
+        private var cached: BangumiOAuth凭据?
+        private var hasLoadedKeychain = false
+
+        func 有效访问令牌(强制刷新: Bool = false) async -> String? {
+            if !hasLoadedKeychain {
+                hasLoadedKeychain = true
+                cached = (try? await BangumiOAuth凭据存储().read()) ?? nil
+            }
+            guard var credentials = cached else { return nil }
+            if !强制刷新, credentials.expiresAt > Date().addingTimeInterval(60) {
+                return credentials.accessToken
+            }
+
+            do {
+                let token = try await Bangumi账户.requestToken(
+                    grantType: "refresh_token",
+                    refreshToken: credentials.refreshToken
+                )
+                credentials = BangumiOAuth凭据(
+                    accessToken: token.accessToken,
+                    refreshToken: token.refreshToken,
+                    expiresAt: Date().addingTimeInterval(TimeInterval(token.expiresIn)),
+                    profile: credentials.profile
+                )
+                cached = credentials
+                try await BangumiOAuth凭据存储().save(credentials)
+                return credentials.accessToken
+            } catch {
+                if 强制刷新 {
+                    cached = nil
+                }
+                return nil
+            }
+        }
+
+        func 更新缓存(_ credentials: BangumiOAuth凭据?) {
+            cached = credentials
+            hasLoadedKeychain = true
         }
     }
 
@@ -293,6 +298,7 @@ final class Bangumi账户: NSObject, ObservableObject {
         pendingState = nil
         credentialStore.delete()
         credentials = nil
+        Task { await Self.访问令牌中心实例.更新缓存(nil) }
         profile = nil
         isLoggedIn = false
         isRestoringSession = false
@@ -361,7 +367,7 @@ final class Bangumi账户: NSObject, ObservableObject {
         待同步总数 = 本地资料库.已载入
             ? 本地资料库.条目.filter { $0.类型 == .visualNovel && $0.状态 != nil }.count
             : nil
-        librarySynchronizationTask = Task { [weak self] in
+        librarySynchronizationTask = 资料库同步请求.任务 { [weak self] in
             await self?.performLibrarySynchronization(synchronizationID: synchronizationID)
         }
     }
@@ -530,38 +536,12 @@ final class Bangumi账户: NSObject, ObservableObject {
     }
 
     static func 有效访问令牌() async -> String? {
-        await 访问令牌中心实例.有效访问令牌()
+        await 访问令牌中心实例.有效访问令牌(强制刷新: false)
     }
 
-    static var 当前访问令牌: String? {
-        guard let credentials = (try? BangumiOAuth凭据存储().read()) ?? nil,
-              credentials.expiresAt > Date() else { return nil }
-        return credentials.accessToken
-    }
-
-    private static func 读取并刷新访问令牌() async -> String? {
-        let store = BangumiOAuth凭据存储()
-        guard var credentials = (try? store.read()) ?? nil else { return nil }
-        guard credentials.expiresAt <= Date().addingTimeInterval(60) else {
-            return credentials.accessToken
-        }
-
-        do {
-            let token = try await requestToken(
-                grantType: "refresh_token",
-                refreshToken: credentials.refreshToken
-            )
-            credentials = BangumiOAuth凭据(
-                accessToken: token.accessToken,
-                refreshToken: token.refreshToken,
-                expiresAt: Date().addingTimeInterval(TimeInterval(token.expiresIn)),
-                profile: credentials.profile
-            )
-            try store.save(credentials)
-            return credentials.accessToken
-        } catch {
-            return nil
-        }
+    /// 收到 Bangumi 401（服务端提前吊销/过期令牌）时强制用 refresh_token 刷新一次。
+    static func 强制刷新访问令牌() async -> String? {
+        await 访问令牌中心实例.有效访问令牌(强制刷新: true)
     }
 
     func validAccessToken() async throws -> String? {
@@ -582,6 +562,7 @@ final class Bangumi账户: NSObject, ObservableObject {
     private func save(_ credentials: BangumiOAuth凭据) throws {
         try credentialStore.save(credentials)
         self.credentials = credentials
+        Task { await Self.访问令牌中心实例.更新缓存(credentials) }
     }
 
     private func finishAuthentication(error: String? = nil) {
@@ -664,28 +645,12 @@ final class Bangumi账户: NSObject, ObservableObject {
     }
 
     private static func 退避重试请求(_ request: URLRequest) async throws -> Data {
-        let 退避时长: [Duration] = [.seconds(1), .seconds(3)]
-        var 已重试 = 0
-        while true {
-            do {
-                return try await self.request(request)
-            } catch let error as Bangumi账户错误
-                where error.isTransient && 已重试 < 退避时长.count {
-                try await Task.sleep(for: 退避时长[已重试])
-                已重试 += 1
-            } catch let error as URLError
-                where Self.可重试的网络错误.contains(error.code) && 已重试 < 退避时长.count {
-                // 开启 Connect 时偶尔会遇到 TLS 握手失败、连接中断，稍等后重新尝试（会再走一遍转发和直连）
-                try await Task.sleep(for: 退避时长[已重试])
-                已重试 += 1
-            }
+        try await 资料库同步请求.重试(常规退避: [.seconds(1), .seconds(3)], 也可重试: { error in
+            (error as? Bangumi账户错误)?.isTransient == true || (error as? URLError)?.code == .secureConnectionFailed
+        }) {
+            try await self.request(request)
         }
     }
-
-    private static let 可重试的网络错误: Set<URLError.Code> = [
-        .secureConnectionFailed, .networkConnectionLost, .timedOut, .cannotConnectToHost,
-        .cannotFindHost, .dnsLookupFailed, .notConnectedToInternet,
-    ]
 
     private static func 暂停写入节奏() async {
         try? await Task.sleep(for: .milliseconds(200))

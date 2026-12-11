@@ -1754,12 +1754,6 @@ final class NScripter解释器 {
         if let data = try? JSONEncoder().encode(value) { try? data.write(to: 全局变量地址, options: .atomic) }
     }
 
-    /// 绘制顺序：背景、编号大于等于 humanz 的精灵、立绘、其余精灵（编号小的在上）。
-    var 精灵分层: (下层: [(Int, NScripter精灵)], 上层: [(Int, NScripter精灵)]) {
-        let sorted = 显示场景.精灵.sorted { $0.key > $1.key }
-        return (sorted.filter { $0.key >= 立绘层 }.map { ($0.key, $0.value) },
-                sorted.filter { $0.key < 立绘层 }.map { ($0.key, $0.value) })
-    }
 }
 
 nonisolated enum NScripter系统请求: String, Identifiable, Sendable {

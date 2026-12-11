@@ -197,7 +197,7 @@ final class AniList账户: ObservableObject {
               media {
                 id idMal format episodes chapters volumes averageScore countryOfOrigin
                 title { romaji native english }
-                coverImage { large }
+                coverImage { extraLarge large }
                 startDate { year month day }
               }
             } }
@@ -410,7 +410,7 @@ private struct AniList列表响应: Decodable {
     struct 条目: Decodable {
         struct 作品: Decodable {
             struct 标题: Decodable { let romaji: String?; let native: String?; let english: String? }
-            struct 封面: Decodable { let large: String? }
+            struct 封面: Decodable { let extraLarge: String?; let large: String? }
             let id: Int
             let idMal: Int?
             let format: String?
@@ -447,7 +447,7 @@ private struct AniList列表响应: Decodable {
                 malID: media.idMal,
                 标题: media.title?.romaji ?? media.title?.native ?? String(media.id),
                 日文标题: media.title?.native,
-                封面地址: media.coverImage?.large,
+                封面地址: media.coverImage?.extraLarge ?? media.coverImage?.large,
                 快照: 同步快照(
                     状态: status, 评分: score.map { Int($0.rounded()) }, 进度: progress,
                     卷数: kind == .anime ? nil : progressVolumes

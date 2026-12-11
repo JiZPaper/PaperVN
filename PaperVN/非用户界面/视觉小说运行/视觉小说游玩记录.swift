@@ -26,15 +26,21 @@ final class 视觉小说游玩记录 {
     private var 当前: (vn: String, accountID: String, 开始: Date)?
     private var 队列: [待上传] = []
     private var 正在上传 = false
+    private var 已载入队列 = false
 
-    private init() {
-        if let data = try? Data(contentsOf: Self.队列地址),
-           let value = try? JSONDecoder().decode([待上传].self, from: data) {
-            队列 = value
-        }
+    private init() { _ = 载入队列() }
+
+    private func 载入队列() -> Bool {
+        if 已载入队列 { return true }
+        if !FileManager.default.fileExists(atPath: Self.队列地址.path()) { 已载入队列 = true; return true }
+        guard let value = try? 本地数据加密.读取([待上传].self, 从: Self.队列地址) else { return false }
+        队列 = value
+        已载入队列 = true
+        return true
     }
 
     func 开始(作品 vnID: String) {
+        guard 载入队列() else { return }
         结束()
         guard let accountID = PaperAccount账户.shared.资料?.id, vnID.lowercased().hasPrefix("v") else { return }
         当前 = (vnID.lowercased(), accountID, .now)
@@ -58,7 +64,7 @@ final class 视觉小说游玩记录 {
 
     func 上传() async {
         let account = PaperAccount账户.shared
-        guard !正在上传, let accountID = account.资料?.id else { return }
+        guard 载入队列(), !正在上传, let accountID = account.资料?.id else { return }
         // 换了账户：之前账户没传上去的不再传，也不留在本机
         if 队列.contains(where: { $0.accountID != accountID }) {
             队列.removeAll { $0.accountID != accountID }
@@ -89,10 +95,11 @@ final class 视觉小说游玩记录 {
     }
 
     private func 保存() {
+        guard 已载入队列 else { return }
         let url = Self.队列地址
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         if let data = try? JSONEncoder().encode(队列) {
-            try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try? 本地数据加密.写入(data, 到: url)
         }
     }
 

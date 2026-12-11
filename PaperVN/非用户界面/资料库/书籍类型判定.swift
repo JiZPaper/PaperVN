@@ -76,8 +76,59 @@ nonisolated enum 书籍类型判定 {
         let targets = entries.map(查询目标)
         var found: [String: String] = [:]
 
-        // AniList：一次最多 50 部，按 MAL ID 和 AniList ID 各查一组
-        var pending = targets
+        // 先查本地名称库（零网络请求）：名称库里已有 AniList / MAL / Bangumi 的原始分类字段
+        let candidateKeys = targets.flatMap { target -> [String] in
+            var keys: [String] = []
+            if let mal = target.malID, mal > 0 {
+                keys.append(作品搜索结果.编号(类型: .lightNovel, malID: mal))
+                keys.append(作品搜索结果.编号(类型: .manga, malID: mal))
+            }
+            if let ani = target.aniListID, ani > 0 {
+                keys.append(作品搜索结果.编号(类型: .lightNovel, malID: 0, aniListID: ani))
+                keys.append(作品搜索结果.编号(类型: .manga, malID: 0, aniListID: ani))
+            }
+            if let bgm = target.bangumiID, bgm > 0 {
+                keys.append(作品搜索结果.编号(类型: .lightNovel, malID: 0, bangumiID: bgm))
+                keys.append(作品搜索结果.编号(类型: .manga, malID: 0, bangumiID: bgm))
+            }
+            return keys
+        }
+        if !candidateKeys.isEmpty {
+            let localDetails = await 智能搜索引擎.shared.详情(Array(Set(candidateKeys)))
+            for target in targets {
+                var keys: [String] = []
+                if let mal = target.malID, mal > 0 {
+                    keys.append(作品搜索结果.编号(类型: .lightNovel, malID: mal))
+                    keys.append(作品搜索结果.编号(类型: .manga, malID: mal))
+                }
+                if let ani = target.aniListID, ani > 0 {
+                    keys.append(作品搜索结果.编号(类型: .lightNovel, malID: 0, aniListID: ani))
+                    keys.append(作品搜索结果.编号(类型: .manga, malID: 0, aniListID: ani))
+                }
+                if let bgm = target.bangumiID, bgm > 0 {
+                    keys.append(作品搜索结果.编号(类型: .lightNovel, malID: 0, bangumiID: bgm))
+                    keys.append(作品搜索结果.编号(类型: .manga, malID: 0, bangumiID: bgm))
+                }
+                for key in keys {
+                    guard let formats = 智能搜索详情.作品格式(localDetails[key]) else { continue }
+                    if let format = formats.anilist, !format.isEmpty {
+                        found[target.键] = (format.uppercased() == "NOVEL" ? 作品类型.lightNovel : .manga).rawValue
+                        break
+                    }
+                    if let mediaType = formats.mal, !mediaType.isEmpty {
+                        found[target.键] = 分类(MAL: mediaType).rawValue
+                        break
+                    }
+                    if let platform = formats.bangumi, !platform.isEmpty {
+                        found[target.键] = 分类(Bangumi: platform)?.rawValue ?? ""
+                        break
+                    }
+                }
+            }
+        }
+
+        // AniList：一次最多 50 部，按 MAL ID 和 AniList ID 各查一组（仅查名称库未收录的作品）
+        var pending = targets.filter { found[$0.键] == nil }
         while !pending.isEmpty, !Task.isCancelled {
             let byMAL = Array(pending.filter { $0.malID != nil }.prefix(50))
             let byAniList = Array(pending.filter { $0.malID == nil && $0.aniListID != nil }.prefix(50))
@@ -89,7 +140,6 @@ nonisolated enum 书籍类型判定 {
             }
             let asked = Set((byMAL + byAniList).map(\.键))
             pending.removeAll { asked.contains($0.键) }
-            if !pending.isEmpty { try? await Task.sleep(for: .milliseconds(800)) }
         }
 
         // AniList 上没有的：MAL（未登录用 Client ID），再不行用 Bangumi
@@ -133,7 +183,8 @@ nonisolated enum 书籍类型判定 {
               b: Page(perPage: 50) { media(id_in: $b, type: MANGA) { id idMal format } }
             }
             """,
-            variables: ["a": mal, "b": aniList]
+            variables: ["a": mal, "b": aniList],
+            后台: true
         ), let decoded = try? JSONDecoder().decode(响应.self, from: data) else { return nil }
         var byMAL: [Int: String] = [:], byAniList: [Int: String] = [:]
         for media in decoded.data.a?.media ?? [] {

@@ -1,6 +1,8 @@
 import AudioToolbox
 import AVFoundation
+#if canImport(KiriKiri)
 import KiriKiri
+#endif
 
 /// 播放 MIDI。iOS 没有内置 GM 音色，AVMIDIPlayer 也不能调音量，所以用系统的 MIDISynth 加自带的音色库。
 @MainActor

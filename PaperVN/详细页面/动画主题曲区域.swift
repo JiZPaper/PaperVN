@@ -209,7 +209,7 @@ private struct 主题曲行: View {
     }
 
     /// 原语言的歌名：Apple Music 日本商店的写法（去掉“TV Size”等版本说明），没找到时用 MAL 的原名。
-    private var 用户填写: 主题曲映射.人工显示信息? { 主题曲映射.显示信息(歌曲.id) }
+    private var 用户填写: 主题曲映射.显示信息内容? { 主题曲映射.显示信息(歌曲.id) }
 
     /// 动画里实际用的版本的歌名和歌手：配上的是其他阵容、其他版本时，这一行仍然显示它，不显示 Apple Music 那首的。
     private var 正确信息: 主题曲映射.正确信息? {
@@ -348,7 +348,11 @@ private struct 主题曲行: View {
         return ZStack {
             shape.fill(Color.secondary.opacity(0.12))
             if let artwork = 封面地址 {
-                CachedAsyncImage(url: artwork, contentMode: .fill)
+                CachedAsyncImage(
+                    url: artwork,
+                    contentMode: .fill,
+                    targetMaxPixelSize: ceil(Self.封面边长 * 3)
+                )
             } else {
                 Image(systemName: "music.note")
                     .font(.system(size: 20, weight: .medium))

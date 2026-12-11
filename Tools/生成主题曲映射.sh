@@ -11,11 +11,11 @@ set -Eeuo pipefail
 #   Tools/生成主题曲映射.sh --season 2026/fall  另外加上某一季的作品（可以写多次）
 #   Tools/生成主题曲映射.sh --ids 9253,52991    只处理这几部
 #   Tools/生成主题曲映射.sh --minutes 60        最多运行 60 分钟
-#   Tools/生成主题曲映射.sh --write-only        不检索，只按进度和人工校正重新写出映射文件
+#   Tools/生成主题曲映射.sh --write-only        不检索，只按进度重新写出映射文件
 # 其他参数：--recheck-days（默认 60 天后重查）、--miss-recheck-days（有没找到的歌曲时默认 14 天后重查）、
 # --force（配合 --ids，不管进度重新匹配这几部，只改了个别规则时用）、
 # --misses-only（只重查上次没找到的歌曲，找到的保留；规则只是放宽时用）
-# 生成后用 deploy/vps/deploy-themesongs.sh 发布，App 会静默下载。
+# 生成后用 PaperVN服务/deploy/vps/deploy-themesongs.sh 发布，App 会静默下载。
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD="$(mktemp -d)"

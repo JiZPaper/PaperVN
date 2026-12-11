@@ -25,20 +25,19 @@ struct 作品匹配校准Tests {
         #expect(calibration.平台ID(.myAnimeList, 类型: .anime, 已知: [.bangumi: "77777"], 手动: manual) == nil)
     }
 
-    @Test func 同一个ID在一组是主条目_在另一组是附属条目时两边都生效() {
-        // Fate/stay night TV reproduction：TMDB 上单独成作品（Bangumi 3955 ↔ TMDB tv/329731），
-        // AniList 上没有自己的条目，并在 TV 版（AniList 356）里
-        let calibration = 作品匹配校准.shared
-        let previous = calibration.测试用校准表([
-            作品对应组(类型: .anime, ids: [.bangumi: "3955", .tmdb: "tv/329731"]),
-            作品对应组(类型: .anime, ids: [.aniList: "356"], 附属: [.bangumi: ["3955"], .tmdb: ["tv/329731"]]),
-        ])
-        defer { calibration.测试用校准表(previous.groups, splits: previous.splits) }
-        let known: [资料库平台: String] = [.bangumi: "3955"]
-        #expect(calibration.平台ID(.tmdb, 类型: .anime, 已知: known, 手动: []) == "tv/329731")
-        #expect(calibration.并入(.aniList, 类型: .anime, 已知: known, 手动: []))
-        #expect(!calibration.并入(.tmdb, 类型: .anime, 已知: known, 手动: []))
-        #expect(calibration.查找(.bangumi, 平台ID: "3955", 类型: .anime, 手动: [])?.附属 == false)
+    @Test func 映射里的并入条目不写入_也不当成同一部作品() {
+        // 后台审核：Bangumi 3955 在 AniList 上没有自己的条目，并在 TV 版（AniList 356）里
+        let snapshot = 作品映射.测试用加入(
+            主条目: [("bangumi-anime:3955", [.bangumi: "3955", .tmdb: "tv/329731"])],
+            并入: [("bangumi-anime:3955", .aniList, "356")]
+        )
+        defer { 作品映射.测试用还原(snapshot) }
+        let key = 作品映射.作品键(已知: [.bangumi: "3955"], 类型: .anime)
+        #expect(key == "bangumi-anime:3955")
+        #expect(作品映射.平台ID("bangumi-anime:3955", 平台: .tmdb, 类型: .anime) == "tv/329731")
+        #expect(作品映射.并入条目("bangumi-anime:3955", 平台: .aniList, 类型: .anime) == "356")
+        #expect(作品映射.并入条目("bangumi-anime:3955", 平台: .tmdb, 类型: .anime) == nil)
+        #expect(作品映射.查找(.bangumi, 平台ID: "3955", 类型: .anime)?.附属 == false)
     }
 
     private func TMDB记录(_ id: String, _ status: 资料库状态) -> 平台资料库记录 {
@@ -49,23 +48,24 @@ struct 作品匹配校准Tests {
         )
     }
 
-    @Test func 后台校准覆盖用户的手动匹配并撤回写错的记录() throws {
-        let calibration = 作品匹配校准.shared
-        let previous = calibration.测试用校准表([
-            // 课外授课篇在 TMDB 上并在动画 tv/62110 里
-            作品对应组(类型: .anime, ids: [.tmdb: "tv/62110"], 附属: [.myAnimeList: ["32863"], .bangumi: ["170762"]]),
-            // Re:Zero 第二季在 TMDB 上并在整部剧 tv/65942 里
-            作品对应组(类型: .anime, ids: [.tmdb: "tv/65942"], 附属: [.myAnimeList: ["39587"]]),
+    @Test func 映射覆盖用户的手动匹配并撤回写错的记录() throws {
+        let snapshot = 作品映射.测试用加入(
             // Fate/Zero Remix：和用户选的一样
-            作品对应组(类型: .anime, ids: [.bangumi: "36379", .tmdb: "movie/1621319"]),
-        ])
-        defer { calibration.测试用校准表(previous.groups, splits: previous.splits) }
+            主条目: [("bangumi-anime:36379", [.bangumi: "36379", .tmdb: "movie/1621319"])],
+            并入: [
+                // 课外授课篇在 TMDB 上并在动画 tv/62110 里
+                ("mal-anime:32863", .tmdb, "tv/62110"),
+                // Re:Zero 第二季在 TMDB 上并在整部剧 tv/65942 里
+                ("mal-anime:39587", .tmdb, "tv/65942"),
+            ]
+        )
+        defer { 作品映射.测试用还原(snapshot) }
         var store = 同步状态存储()
         store.手动匹配 = [
             作品对应组(类型: .anime, ids: [.myAnimeList: "32863", .bangumi: "170762", .tmdb: "movie/359628"]),  // 选成了真人电影
             作品对应组(类型: .anime, ids: [.myAnimeList: "39587", .tmdb: "tv/65942"]),  // 选成了整部剧
             作品对应组(类型: .anime, ids: [.bangumi: "36379", .tmdb: "movie/1621319"]),
-            作品对应组(类型: .anime, ids: [.bangumi: "1", .tmdb: "movie/1"]),  // 没有校准，保留
+            作品对应组(类型: .anime, ids: [.bangumi: "1", .tmdb: "movie/1"]),  // 映射里没有，保留
         ]
         // 和平台上读到的记录一样：当初写进去以后没改过
         let watched = 同步快照(状态: .completed, 评分: nil, 进度: nil)
@@ -85,7 +85,7 @@ struct 作品匹配校准Tests {
             firstSeason: 本地资料库条目(id: firstSeason, 类型: .anime, 平台ID: [:], 标题: "", 加入时间: nil),
         ]
         let withdrawals = PaperVNSync中心.跟随校准(store: &store, libraries: &libraries, local: &local)
-        // 校准过的三组手动匹配都去掉，没校准的保留
+        // 映射里有对应的三组手动匹配都去掉，没有的保留
         #expect(store.手动匹配.map(\.ids) == [["bangumi": "1", "tmdb": "movie/1"]])
         // 真人电影不属于任何作品、也没被用户改过：从 TMDB 删除，也不再出现在这次读到的记录里
         #expect(withdrawals == [撤回写入(平台: .tmdb, 平台ID: "movie/359628", 类型: .anime)])
@@ -96,12 +96,9 @@ struct 作品匹配校准Tests {
         #expect(store.基线[.tmdb]?.快照 == [firstSeason: watched])
     }
 
-    @Test func 跟随校准之后同步不会弹出确认() throws {
-        let calibration = 作品匹配校准.shared
-        let previous = calibration.测试用校准表([
-            作品对应组(类型: .anime, ids: [.tmdb: "tv/65942"], 附属: [.myAnimeList: ["39587"]]),
-        ])
-        defer { calibration.测试用校准表(previous.groups, splits: previous.splits) }
+    @Test func 跟随映射之后同步不会弹出确认() throws {
+        let snapshot = 作品映射.测试用加入(并入: [("mal-anime:39587", .tmdb, "tv/65942")])
+        defer { 作品映射.测试用还原(snapshot) }
         let firstSeason = try #require(作品映射.查找(.tmdb, 平台ID: "tv/65942", 类型: .anime)?.键)
         let secondSeason = "mal-anime:39587"
         // 用户把第二季手动匹配到了整部剧的 TMDB 条目，TMDB 上记着第二季的“看过”；资料库里第一季是“计划观看”
@@ -138,11 +135,8 @@ struct 作品匹配校准Tests {
     }
 
     @Test func 所属作品不在资料库里时撤回() {
-        let calibration = 作品匹配校准.shared
-        let previous = calibration.测试用校准表([
-            作品对应组(类型: .anime, ids: [.tmdb: "tv/65942"], 附属: [.myAnimeList: ["39587"]]),
-        ])
-        defer { calibration.测试用校准表(previous.groups, splits: previous.splits) }
+        let snapshot = 作品映射.测试用加入(并入: [("mal-anime:39587", .tmdb, "tv/65942")])
+        defer { 作品映射.测试用还原(snapshot) }
         var store = 同步状态存储()
         store.手动匹配 = [作品对应组(类型: .anime, ids: [.myAnimeList: "39587", .tmdb: "tv/65942"])]
         store.基线[.tmdb] = 平台基线(账户ID: "1", 账户名称: "user", 快照: ["mal-anime:39587": 同步快照(状态: .completed, 评分: nil, 进度: nil)])
@@ -156,11 +150,8 @@ struct 作品匹配校准Tests {
     }
 
     @Test func 用户在平台上改过的记录不撤回() {
-        let calibration = 作品匹配校准.shared
-        let previous = calibration.测试用校准表([
-            作品对应组(类型: .anime, ids: [.tmdb: "tv/62110"], 附属: [.myAnimeList: ["32863"]]),
-        ])
-        defer { calibration.测试用校准表(previous.groups, splits: previous.splits) }
+        let snapshot = 作品映射.测试用加入(并入: [("mal-anime:32863", .tmdb, "tv/62110")])
+        defer { 作品映射.测试用还原(snapshot) }
         var store = 同步状态存储()
         store.手动匹配 = [作品对应组(类型: .anime, ids: [.myAnimeList: "32863", .tmdb: "movie/359628"])]
         store.基线[.tmdb] = 平台基线(账户ID: "1", 账户名称: "user", 快照: ["mal-anime:32863": 同步快照(状态: .planning, 评分: nil, 进度: nil)])
