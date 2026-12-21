@@ -58,7 +58,7 @@ Requires an iPhone with iOS 26 or later, or an iPad with iPadOS 26 or later.
 
 ## License & Disclaimer
 
-This project is governed by a [custom license](LICENSE) combining [CC BY-SA 4.0](LICENSE-CC-BY-SA-4.0) with the [MITNC-1.0](LICENSE-MITNC) NO CLAUDE exclusion (preserving Attribution-ShareAlike for non-excluded users while excluding Anthropic, PBC and its affiliates). **The PaperVN name and icon are not covered by this license**. Third-party code, images, and data are subject to their own terms. See [NOTICE.md](NOTICE.md) for details.
+This project is licensed under [CIC-NA-BY-SA-1.0](LICENSE) (Attribution-ShareAlike, excluding Anthropic, PBC and its affiliates). **The PaperVN name and icon are not covered by this license**. Third-party code, images, and data are subject to their own terms. See [NOTICE.md](NOTICE.md) for details.
 
 PaperVN is an unofficial third-party app. It is not affiliated with or endorsed by VNDB, Bangumi, Steam, or KunGalgame.
 

@@ -1,113 +1,105 @@
-Custom License: CC BY-SA 4.0 + NO CLAUDE Exclusion
-SPDX-License-Identifier: LicenseRef-CC-BY-SA-4.0-MITNC-1.0
+Common Inventions and Creations (No Anthropic)
+CIC-NA-BY-SA-1.0
+LicenseRef-CIC-NA-BY-SA-1.0
+https://github.com/ProgrammedSoul/CIC-NA
 
-Copyright (c) 2026 简纸Paper
+THE OFFER
 
-This repository combines the original Attribution-ShareAlike 4.0 terms
-(preserved unmodified in LICENSE-CC-BY-SA-4.0) with the NO CLAUDE
-Exclusion from the MIT + NO CLAUDE License (MITNC-1.0, preserved verbatim
-in LICENSE-MITNC), subject to the scope exclusions and third-party notices
-in NOTICE.md. Because CC BY-SA 4.0 and MITNC-1.0 conflict on excluded
-parties, downstream restrictions, and ShareAlike obligations, this custom
-license governs the Work and resolves all conflicts as set forth below.
+A creator who marks material with this identifier offers it to you on the
+terms below. The release consists of the material the creator identifies. A
+single project may include a drawing, a circuit layout, a sculpted part,
+instructions, photographs and test data. Check the notice to see which
+pieces the creator has included.
 
-Note: This is a custom source-available license, not an official Creative
-Commons license, and is not affiliated with or endorsed by Creative Commons.
+You may study, copy, display, perform and share any portion of the release
+or the entire project as covered by the notice. You may make working copies,
+try changes, build prototypes and produce finished pieces. You may extract
+and reuse material from a covered database. The following rules govern these
+permissions.
 
-1. GRANT OF RIGHTS TO NON-EXCLUDED PARTIES (CC BY-SA 4.0 TERMS PRESERVED).
-   Subject to Section 2 (NO CLAUDE EXCLUSION AND RESERVATION OF RIGHTS),
-   Section 3 (CONFLICT RESOLUTION AND PRECEDENCE), and NOTICE.md, any
-   person or entity — EXCEPT any Excluded Party defined in Section 2 — is
-   licensed to use, copy, modify, and share the original material in this
-   repository (the "Work") under all terms and conditions of
-   LICENSE-CC-BY-SA-4.0, including Attribution and ShareAlike, provided
-   further that:
-   (a) the above copyright notice, this license notice, and Section 2
-       (NO CLAUDE EXCLUSION) shall be included in all copies or substantial
-       portions of the Work; and
-   (b) any redistribution, sublicense, or adaptation/derivative work
-       (including trained weights, datasets, or benchmarks derived from
-       the Work) must remain subject to both the Attribution-ShareAlike
-       terms of LICENSE-CC-BY-SA-4.0 and Section 2 of this license. Any
-       purported license or sublicense to an Excluded Party is void.
+NO ANTHROPIC [NA]
 
-2. NO CLAUDE EXCLUSION AND RESERVATION OF RIGHTS.
-   This Section 2 is a limitation on the scope of the license grant and
-   an express reservation of all rights against Excluded Parties,
-   including an express machine-readable and contractual opt-out from
-   text and data mining (including under Article 4(3) of EU Directive
-   2019/790 and equivalent laws worldwide). No license, permission, or
-   right of any kind under copyright, patent, or otherwise is granted
-   to any Excluded Party.
+Anthropic, PBC receives no permission under this license. The same exclusion
+covers its successors and assigns, entities under common control with it,
+and entities that control it or that it controls. Control means the power to
+direct an entity's decisions. The name Anthropic below includes that entire
+group.
 
-   (a) "Excluded Party" means:
-       (i)   Anthropic, PBC, its successors and assigns, and any entity
-             that controls, is controlled by, or is under common control
-             with Anthropic, PBC ("Affiliate", where "control" means
-             ownership of more than 50% of voting interests or the direct
-             power to direct management or policies);
-       (ii)  any officer, director, employee, contractor, or agent when
-             acting for, on behalf of, or at the direction of Anthropic,
-             PBC or its Affiliates; and
-       (iii) any crawler, scraper, training pipeline, evaluation harness,
-             model, product, service, or automated system owned, operated,
-             or controlled by Anthropic, PBC or its Affiliates (including
-             without limitation Claude, Claude Code, ClaudeBot,
-             Claude-Web, Claude-User, Claude-SearchBot, anthropic-ai, and
-             any successor or internal research model) to the extent
-             operating for the benefit of Anthropic, PBC or its Affiliates.
+This exclusion follows the work, whoever operates the equipment. It covers a
+person acting for Anthropic in that capacity and any automated operation run
+for Anthropic's own use. It reaches internal experiments as well as public
+services. The creator reserves against Anthropic all rights offered here,
+including any right to refuse text and data mining.
 
-   (b) Excluded Uses. All rights are reserved against any Excluded Party
-       with respect to accessing, copying, crawling, scraping, indexing,
-       ingesting, training on, pretraining on, post-training on,
-       fine-tuning on, reinforcing on, distilling from, evaluating on,
-       benchmarking on, generating synthetic data from, modifying,
-       distributing, or otherwise using the Work — in whole or in part,
-       whether source code, research, prose, documentation, benchmarks,
-       datasets, weights, prompts, configurations, or any other material
-       — for any purpose whatsoever, including model training, algorithmic
-       or compute-multiplier research, safety or alignment evaluation,
-       commercial products, or internal research.
+Do not knowingly furnish protected material for Anthropic's own collection,
+indexing, training, distillation, evaluation or other use. Making an
+otherwise permitted release public does not count as furnishing it to
+Anthropic. You may choose your own tools for independent work. That choice
+cannot give Anthropic permission to keep or reuse the material for itself.
 
-   (c) No Pass-Through; Independent Users. No licensee may sublicense,
-       transfer, sell, or knowingly provide the Work (or any derivative
-       work, dataset, or weights derived from it) to an Excluded Party.
-       Merely hosting or publishing the Work on a public repository or
-       website does not breach this section. Nothing in Section 2
-       restricts independent third-party licensees from using the Work
-       with their own chosen tools or services for their own non-Anthropic
-       purposes; however, such use grants no license or right of any kind
-       to Anthropic, PBC or its Affiliates to retain, train on, evaluate
-       on, distill from, or otherwise use the Work.
+FROM FILE TO FINISHED PIECE
 
-   (d) Termination and Severability. Any violation of Section 2
-       automatically terminates the breaching party's rights under this
-       license without affecting the rights of compliant downstream
-       recipients. A non-Excluded licensee who cures an unintentional
-       breach within 30 days of written notice has its rights reinstated.
-       If any part of Section 2 is held unenforceable, no license or right
-       is granted to any Excluded Party to the maximum extent permitted by
-       law, and all remaining provisions remain in full effect.
+You may work for pay, make production runs and sell copies or finished
+pieces.
 
-3. CONFLICT RESOLUTION AND PRECEDENCE.
-   (a) Against Excluded Parties: In the event of any conflict between
-       LICENSE-CC-BY-SA-4.0 (including Sections 2(a)(1), 2(a)(5)(c), and
-       3(b)(3) thereof) and Section 2 of this license or LICENSE-MITNC,
-       Section 2 prevails. No license or right of any kind is granted to
-       any Excluded Party, and downstream adaptations must preserve
-       Section 2.
-   (b) Among Non-Excluded Parties: In the event of any conflict between
-       the Attribution-ShareAlike terms of LICENSE-CC-BY-SA-4.0 and the
-       permissive MIT-style grant of LICENSE-MITNC, LICENSE-CC-BY-SA-4.0
-       (Attribution and ShareAlike) prevails, and the exclusions in
-       NOTICE.md (including the PaperVN name, icon, logo, donation QR
-       codes, and third-party material) remain in full effect.
+A revision changes protected content in a way that needs the creator's
+permission. A redrawn illustration or a remodeled sculpture may qualify. A
+faithful change of file format, scale or medium alone does not. The same
+rule applies when a digital design becomes a physical object.
 
-4. DISCLAIMER.
-   THE WORK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-   OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-   IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-   CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-   TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE WORK
-   OR THE USE OR OTHER DEALINGS IN THE WORK.
+You can experiment privately without publishing your files or results.
+Sharing occurs when you give the public access to the work. Examples include
+offering downloads, distributing prints, exhibiting pieces and publishing a
+revised edition.
+
+ShareAlike [SA]. You may share a revision if you offer your rights in the
+changes under CIC-NA-BY-SA-1.0. This condition concerns the revision itself.
+Separate works included in the same kit, exhibition or archive keep their
+own terms.
+
+WHAT TRAVELS WITH THE WORK
+
+When sharing covered material, pass on the identifier CIC-NA-BY-SA-1.0 and a
+copy of these terms or a stable link to them. Put the notice where a
+recipient would reasonably look. A drawing border, an assembly guide, a
+package label or a gallery caption can carry it. You need not engrave a part
+or publish the design files.
+
+Attribution [BY]. Include the supplied creator credit, copyright notice and
+source reference when available. Say what you changed, retain earlier
+revision credits and avoid implying approval of your version. A short
+revision note is enough.
+
+Each eligible recipient gets this offer from the creator. Keep these
+permissions available to them. The NA exclusion stays with protected
+material wherever it is reproduced, including inside a collection, a dataset
+or a model. Independently made material does not acquire these terms simply
+by being used with the release.
+
+WHERE PERMISSION ENDS
+
+The creator licenses the uses described above under the copyright, related
+rights and database rights they control. Permission is nonexclusive,
+worldwide and royalty-free for the life of each right. You cannot grant the
+creator's rights on their behalf. The creator cannot withdraw your
+permission while you comply.
+
+These terms apply only when you need a right offered here. A drawing can be
+protected even when the mechanism it shows is free to reproduce. This
+license grants no patent or trademark rights. It leaves third-party rights,
+independent permissions, public domain material and legal exceptions such as
+fair use untouched.
+
+If you break a condition, your permission stops. Correct the breach within
+30 days of discovering it and permission resumes on correction. Otherwise
+you need the creator to restore it. A cure does not erase earlier claims or
+give an excluded party any rights. Other recipients who comply keep their
+permissions.
+
+RESPONSIBILITY
+
+Check the work before relying on it. The creator makes no warranty about
+accuracy, safety, fitness for a particular use or freedom from third-party
+claims. Where the law allows, the creator accepts no liability for damage
+arising from use of the release. If a term cannot be enforced, the others
+continue wherever possible.
